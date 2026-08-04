@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "softbody-snake"
+version = "0.1.0"
+description = "A top-down jelly snake simulated with corotational finite elements"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.2,<3",
+    "pillow>=11,<13",
+    "cupy-cuda13x[ctk]>=14.1,<15",
+    "pygfx>=0.17,<0.18",
+    "wgpu>=0.32,<0.33",
+    "rendercanvas>=2.7,<3",
+    "glfw>=2.8,<3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3,<10"]
+
+[project.scripts]
+softbody-snake = "softbody_snake.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["softbody_snake*"]
+
+[tool.setuptools.package-data]
+softbody_snake = ["assets/*.png"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

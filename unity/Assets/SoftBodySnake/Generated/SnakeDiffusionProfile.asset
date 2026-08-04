@@ -1,0 +1,29 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: b2686e09ec7aef44bad2843e4416f057, type: 3}
+  m_Name: SnakeDiffusionProfile
+  m_EditorClassIdentifier: Unity.RenderPipelines.HighDefinition.Runtime::UnityEngine.Rendering.HighDefinition.DiffusionProfileSettings
+  m_Version: 2
+  profile:
+    scatteringDistance: {r: 0.25927603, g: 0.7490196, b: 0.10803168, a: 1}
+    scatteringDistanceMultiplier: 0.6942408
+    transmissionTint: {r: 0.52, g: 1.2, b: 0.1, a: 1}
+    texturingMode: 0
+    smoothnessMultipliers: {x: 0.62, y: 1.68}
+    lobeMix: 0.28
+    diffuseShadingPower: 1.38
+    borderAttenuationColor: {r: 0.52, g: 0.88, b: 0.18, a: 1}
+    transmissionMode: 0
+    thicknessRemap: {x: 0.5, y: 35}
+    worldScale: 1
+    ior: 1.43
+    hash: 123456789

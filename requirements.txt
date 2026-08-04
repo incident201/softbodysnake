@@ -1,0 +1,7 @@
+numpy>=2.2,<3
+pillow>=11,<13
+cupy-cuda13x[ctk]>=14.1,<15
+pygfx>=0.17,<0.18
+wgpu>=0.32,<0.33
+rendercanvas>=2.7,<3
+glfw>=2.8,<3
