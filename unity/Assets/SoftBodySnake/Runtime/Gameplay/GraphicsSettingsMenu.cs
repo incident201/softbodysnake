@@ -89,20 +89,218 @@ namespace SoftBodySnake.Gameplay
             }
         }
 
+        /// <summary>
+        /// Small runtime-only dropdown made from ordinary Buttons. Unity's
+        /// DefaultControls Dropdown template does not reliably instantiate its
+        /// popup in a player when it was created without editor UI resources.
+        /// This implementation keeps every option as a real raycastable Button.
+        /// </summary>
+        private sealed class RuntimeDropdown
+        {
+            private const float OptionHeight = 46f;
+            private const int VisibleOptionCount = 6;
+            private static RuntimeDropdown openDropdown;
+
+            private readonly string controlName;
+            private readonly GameObject root;
+            private readonly Button headerButton;
+            private readonly Text captionText;
+            private readonly Text arrowText;
+            private readonly GameObject listRoot;
+            private readonly RectTransform listRect;
+            private readonly RectTransform contentRect;
+            private readonly List<string> options = new List<string>();
+            private int selectedValue;
+
+            public RuntimeDropdown(Transform parent, string name, float y)
+            {
+                controlName = name;
+                root = new GameObject(name, typeof(RectTransform));
+                root.transform.SetParent(parent, false);
+                SetRect(root.GetComponent<RectTransform>(), new Vector2(0.5f, 1f), new Vector2(135f, y), new Vector2(400f, 52f));
+
+                GameObject headerObject = DefaultControls.CreateButton(default);
+                headerObject.name = "Header";
+                headerObject.transform.SetParent(root.transform, false);
+                Stretch(headerObject.GetComponent<RectTransform>());
+                StyleSelectable(headerObject, new Color(0.09f, 0.14f, 0.17f, 1f));
+                headerButton = headerObject.GetComponent<Button>();
+                headerButton.navigation = new Navigation { mode = Navigation.Mode.None };
+                headerButton.onClick.AddListener(ToggleList);
+
+                captionText = headerObject.GetComponentInChildren<Text>();
+                captionText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+                captionText.fontSize = 20;
+                captionText.alignment = TextAnchor.MiddleLeft;
+                captionText.color = Color.white;
+                captionText.raycastTarget = false;
+                RectTransform captionRect = captionText.rectTransform;
+                captionRect.anchorMin = Vector2.zero;
+                captionRect.anchorMax = Vector2.one;
+                captionRect.offsetMin = new Vector2(10f, 0f);
+                captionRect.offsetMax = new Vector2(-48f, 0f);
+
+                arrowText = CreateText(headerObject.transform, "▼", 18, TextAnchor.MiddleCenter, Vector2.zero, new Vector2(38f, 38f));
+                RectTransform arrowRect = arrowText.rectTransform;
+                arrowRect.anchorMin = new Vector2(1f, 0f);
+                arrowRect.anchorMax = Vector2.one;
+                arrowRect.pivot = new Vector2(1f, 0.5f);
+                arrowRect.anchoredPosition = new Vector2(-7f, 0f);
+                arrowRect.sizeDelta = new Vector2(38f, 0f);
+
+                listRoot = new GameObject("Options", typeof(RectTransform), typeof(Image), typeof(ScrollRect));
+                listRoot.transform.SetParent(root.transform, false);
+                listRect = listRoot.GetComponent<RectTransform>();
+                listRect.anchorMin = new Vector2(0f, 0f);
+                listRect.anchorMax = new Vector2(1f, 0f);
+                listRect.pivot = new Vector2(0.5f, 1f);
+                listRect.anchoredPosition = new Vector2(0f, -2f);
+                listRect.sizeDelta = new Vector2(0f, OptionHeight + 8f);
+                Image listImage = listRoot.GetComponent<Image>();
+                listImage.color = new Color(0.035f, 0.07f, 0.09f, 1f);
+                listImage.raycastTarget = true;
+
+                GameObject viewportObject = new GameObject("Viewport", typeof(RectTransform), typeof(RectMask2D));
+                viewportObject.transform.SetParent(listRoot.transform, false);
+                RectTransform viewportRect = viewportObject.GetComponent<RectTransform>();
+                Stretch(viewportRect);
+                viewportRect.offsetMin = new Vector2(4f, 4f);
+                viewportRect.offsetMax = new Vector2(-4f, -4f);
+
+                GameObject contentObject = new GameObject("Content", typeof(RectTransform));
+                contentObject.transform.SetParent(viewportObject.transform, false);
+                contentRect = contentObject.GetComponent<RectTransform>();
+                contentRect.anchorMin = new Vector2(0f, 1f);
+                contentRect.anchorMax = new Vector2(1f, 1f);
+                contentRect.pivot = new Vector2(0.5f, 1f);
+                contentRect.anchoredPosition = Vector2.zero;
+
+                ScrollRect scroll = listRoot.GetComponent<ScrollRect>();
+                scroll.viewport = viewportRect;
+                scroll.content = contentRect;
+                scroll.horizontal = false;
+                scroll.vertical = true;
+                scroll.movementType = ScrollRect.MovementType.Clamped;
+                scroll.scrollSensitivity = 32f;
+
+                listRoot.SetActive(false);
+            }
+
+            public int Value => selectedValue;
+            public string SelectedLabel => options.Count == 0 ? string.Empty : options[selectedValue];
+
+            public void ClearOptions()
+            {
+                CloseList();
+                options.Clear();
+                selectedValue = 0;
+                captionText.text = string.Empty;
+                for (int i = contentRect.childCount - 1; i >= 0; i--)
+                    UnityEngine.Object.Destroy(contentRect.GetChild(i).gameObject);
+            }
+
+            public void AddOptions(IReadOnlyList<string> newOptions)
+            {
+                for (int i = 0; i < newOptions.Count; i++)
+                    options.Add(newOptions[i]);
+                RebuildOptionButtons();
+                RefreshShownValue();
+            }
+
+            public void SetValueWithoutNotify(int value)
+            {
+                selectedValue = options.Count == 0 ? 0 : Mathf.Clamp(value, 0, options.Count - 1);
+            }
+
+            public void RefreshShownValue()
+            {
+                captionText.text = SelectedLabel;
+            }
+
+            public static void CloseOpenList()
+            {
+                if (openDropdown != null)
+                    Debug.Log($"UI_DROPDOWN_DISMISSED control={openDropdown.controlName} reason=outside-click");
+                openDropdown?.CloseList();
+            }
+
+            private void RebuildOptionButtons()
+            {
+                for (int i = contentRect.childCount - 1; i >= 0; i--)
+                    UnityEngine.Object.Destroy(contentRect.GetChild(i).gameObject);
+
+                float contentHeight = Mathf.Max(OptionHeight, options.Count * OptionHeight);
+                contentRect.sizeDelta = new Vector2(0f, contentHeight);
+                listRect.sizeDelta = new Vector2(
+                    0f,
+                    Mathf.Min(Mathf.Max(1, options.Count), VisibleOptionCount) * OptionHeight + 8f);
+
+                for (int i = 0; i < options.Count; i++)
+                {
+                    int optionIndex = i;
+                    Button option = CreateButton(contentRect, options[i], Vector2.zero, new Vector2(0f, OptionHeight - 2f));
+                    option.gameObject.name = $"Option {i}: {options[i]}";
+                    RectTransform optionRect = option.GetComponent<RectTransform>();
+                    optionRect.anchorMin = new Vector2(0f, 1f);
+                    optionRect.anchorMax = new Vector2(1f, 1f);
+                    optionRect.pivot = new Vector2(0.5f, 1f);
+                    optionRect.anchoredPosition = new Vector2(0f, -i * OptionHeight);
+                    optionRect.sizeDelta = new Vector2(0f, OptionHeight - 2f);
+                    option.GetComponentInChildren<Text>().alignment = TextAnchor.MiddleLeft;
+                    option.onClick.AddListener(() => Select(optionIndex));
+                }
+            }
+
+            private void ToggleList()
+            {
+                if (listRoot.activeSelf)
+                {
+                    CloseList();
+                    return;
+                }
+
+                openDropdown?.CloseList();
+                openDropdown = this;
+                root.transform.SetAsLastSibling();
+                listRoot.SetActive(true);
+                arrowText.text = "▲";
+                Debug.Log($"UI_DROPDOWN_OPEN control={controlName} options={options.Count}");
+            }
+
+            private void Select(int index)
+            {
+                selectedValue = Mathf.Clamp(index, 0, options.Count - 1);
+                RefreshShownValue();
+                Debug.Log($"UI_SELECTION_CHANGED control={controlName} index={selectedValue} value={SelectedLabel}");
+                CloseList();
+            }
+
+            private void CloseList()
+            {
+                listRoot.SetActive(false);
+                arrowText.text = "▼";
+                if (openDropdown == this)
+                    openDropdown = null;
+            }
+        }
+
         private static GraphicsSettingsMenu instance;
 
         private readonly List<DisplayResolution> resolutions = new List<DisplayResolution>();
-        private GameObject menuRoot;
+        private GameObject mainMenuRoot;
+        private GameObject settingsRoot;
         private GameObject launcherRoot;
-        private Dropdown resolutionDropdown;
-        private Dropdown fullscreenDropdown;
-        private Dropdown technologyDropdown;
-        private Dropdown presetDropdown;
+        private GameObject returnToMainMenuButton;
+        private RuntimeDropdown resolutionDropdown;
+        private RuntimeDropdown fullscreenDropdown;
+        private RuntimeDropdown technologyDropdown;
+        private RuntimeDropdown presetDropdown;
         private Text statusText;
         private bool lastDlssDetected;
         private bool lastFsr2Detected;
         private string lastLoggedUpscalerState;
-        private bool menuOpen;
+        private bool settingsOpen;
+        private bool gameStarted;
         private bool cursorWasVisible;
         private CursorLockMode cursorWasLocked;
         private float timeScaleBeforeMenu = 1f;
@@ -134,6 +332,7 @@ namespace SoftBodySnake.Gameplay
 
             instance = this;
             DontDestroyOnLoad(gameObject);
+            Time.timeScale = 0f;
             EnsureEventSystem();
             BuildInterface();
             BuildResolutionList();
@@ -145,17 +344,39 @@ namespace SoftBodySnake.Gameplay
         private void Start()
         {
             ApplyUpscalerSettings();
+            HoldGameplayForMainMenu();
         }
 
         private void Update()
         {
             if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
-                SetMenuOpen(!menuOpen);
+            {
+                if (settingsOpen)
+                    CloseSettings();
+                else if (gameStarted)
+                    OpenSettings();
+            }
+
+            if (!gameStarted || settingsOpen)
+                CaptureFrontendInput();
 
             bool dlssDetected = HDDynamicResolutionPlatformCapabilities.DLSSDetected;
             bool fsr2Detected = HDDynamicResolutionPlatformCapabilities.FSR2Detected;
             if (dlssDetected != lastDlssDetected || fsr2Detected != lastFsr2Detected)
                 ApplyUpscalerSettings();
+        }
+
+        private void LateUpdate()
+        {
+            if (gameStarted)
+                return;
+
+            SnakeGameSession[] sessions = FindObjectsByType<SnakeGameSession>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int i = 0; i < sessions.Length; i++)
+            {
+                if (sessions[i].State != SnakeGameSession.GameState.Paused)
+                    sessions[i].SetState(SnakeGameSession.GameState.Paused);
+            }
         }
 
         private void OnDestroy()
@@ -168,14 +389,17 @@ namespace SoftBodySnake.Gameplay
         private void HandleSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             ApplyUpscalerSettings();
+            if (!gameStarted)
+                HoldGameplayForMainMenu();
         }
 
         private void ApplyAndSave()
         {
-            if (resolutionDropdown.value >= 0 && resolutionDropdown.value < resolutions.Count)
+            RuntimeDropdown.CloseOpenList();
+            if (resolutionDropdown.Value >= 0 && resolutionDropdown.Value < resolutions.Count)
             {
-                DisplayResolution resolution = resolutions[resolutionDropdown.value];
-                int modeIndex = Mathf.Clamp(fullscreenDropdown.value, 0, FullscreenModes.Length - 1);
+                DisplayResolution resolution = resolutions[resolutionDropdown.Value];
+                int modeIndex = Mathf.Clamp(fullscreenDropdown.Value, 0, FullscreenModes.Length - 1);
                 Screen.SetResolution(
                     resolution.Width,
                     resolution.Height,
@@ -187,10 +411,15 @@ namespace SoftBodySnake.Gameplay
                 PlayerPrefs.SetInt(FullscreenKey, modeIndex);
             }
 
-            PlayerPrefs.SetInt(TechnologyKey, technologyDropdown.value);
-            PlayerPrefs.SetInt(PresetKey, presetDropdown.value);
+            PlayerPrefs.SetInt(TechnologyKey, technologyDropdown.Value);
+            PlayerPrefs.SetInt(PresetKey, presetDropdown.Value);
             PlayerPrefs.Save();
             ApplyUpscalerSettings();
+            Debug.Log(
+                $"GRAPHICS_SETTINGS_APPLIED resolution={resolutionDropdown.SelectedLabel} " +
+                $"fullscreen={FullscreenNames[fullscreenDropdown.Value]} " +
+                $"upscaler={TechnologyNames[technologyDropdown.Value]} preset={PresetNames[presetDropdown.Value]}",
+                this);
         }
 
         private void ApplyUpscalerSettings()
@@ -199,11 +428,11 @@ namespace SoftBodySnake.Gameplay
             lastFsr2Detected = HDDynamicResolutionPlatformCapabilities.FSR2Detected;
 
             UpscalerTechnology requested = (UpscalerTechnology)Mathf.Clamp(
-                technologyDropdown != null ? technologyDropdown.value : PlayerPrefs.GetInt(TechnologyKey, 0),
+                technologyDropdown != null ? technologyDropdown.Value : PlayerPrefs.GetInt(TechnologyKey, 0),
                 0,
                 TechnologyNames.Length - 1);
             UpscalerPreset preset = (UpscalerPreset)Mathf.Clamp(
-                presetDropdown != null ? presetDropdown.value : PlayerPrefs.GetInt(PresetKey, 0),
+                presetDropdown != null ? presetDropdown.Value : PlayerPrefs.GetInt(PresetKey, 0),
                 0,
                 PresetNames.Length - 1);
 
@@ -287,27 +516,105 @@ namespace SoftBodySnake.Gameplay
             }
         }
 
-        private void SetMenuOpen(bool open)
+        private void BeginGame()
         {
-            menuOpen = open;
-            menuRoot.SetActive(open);
-            launcherRoot.SetActive(!open);
+            RuntimeDropdown.CloseOpenList();
+            gameStarted = true;
+            settingsOpen = false;
+            mainMenuRoot.SetActive(false);
+            settingsRoot.SetActive(false);
+            launcherRoot.SetActive(true);
+            returnToMainMenuButton.SetActive(true);
 
-            if (open)
+            SnakeGameSession[] sessions = FindObjectsByType<SnakeGameSession>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int i = 0; i < sessions.Length; i++)
+                sessions[i].ResetGame();
+
+            Time.timeScale = 1f;
+            Cursor.visible = true;
+            Cursor.lockState = CursorLockMode.None;
+            Debug.Log("MAIN_MENU_START_GAME", this);
+        }
+
+        private void OpenSettings()
+        {
+            settingsOpen = true;
+            mainMenuRoot.SetActive(false);
+            settingsRoot.SetActive(true);
+            launcherRoot.SetActive(false);
+            returnToMainMenuButton.SetActive(gameStarted);
+
+            if (gameStarted)
             {
                 cursorWasVisible = Cursor.visible;
                 cursorWasLocked = Cursor.lockState;
                 timeScaleBeforeMenu = Time.timeScale;
-                Cursor.visible = true;
-                Cursor.lockState = CursorLockMode.None;
-                Time.timeScale = 0f;
             }
-            else
+
+            CaptureFrontendInput();
+            EventSystem.current?.SetSelectedGameObject(null);
+            Debug.Log($"GRAPHICS_SETTINGS_OPEN source={(gameStarted ? "game" : "main-menu")}", this);
+        }
+
+        private void CloseSettings()
+        {
+            RuntimeDropdown.CloseOpenList();
+            settingsOpen = false;
+            settingsRoot.SetActive(false);
+
+            if (!gameStarted)
             {
-                Cursor.visible = cursorWasVisible;
-                Cursor.lockState = cursorWasLocked;
-                Time.timeScale = timeScaleBeforeMenu;
+                mainMenuRoot.SetActive(true);
+                launcherRoot.SetActive(false);
+                CaptureFrontendInput();
+                Debug.Log("GRAPHICS_SETTINGS_CLOSED destination=main-menu", this);
+                return;
             }
+
+            launcherRoot.SetActive(true);
+            Cursor.visible = cursorWasVisible;
+            Cursor.lockState = cursorWasLocked;
+            Time.timeScale = timeScaleBeforeMenu > 0f ? timeScaleBeforeMenu : 1f;
+            Debug.Log("GRAPHICS_SETTINGS_CLOSED destination=game", this);
+        }
+
+        private void ReturnToMainMenu()
+        {
+            RuntimeDropdown.CloseOpenList();
+            gameStarted = false;
+            settingsOpen = false;
+            settingsRoot.SetActive(false);
+            launcherRoot.SetActive(false);
+            mainMenuRoot.SetActive(true);
+            returnToMainMenuButton.SetActive(false);
+            HoldGameplayForMainMenu();
+            Debug.Log("MAIN_MENU_RETURNED", this);
+        }
+
+        private void HoldGameplayForMainMenu()
+        {
+            Time.timeScale = 0f;
+            SnakeGameSession[] sessions = FindObjectsByType<SnakeGameSession>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int i = 0; i < sessions.Length; i++)
+                sessions[i].SetState(SnakeGameSession.GameState.Paused);
+            CaptureFrontendInput();
+        }
+
+        private static void CaptureFrontendInput()
+        {
+            Time.timeScale = 0f;
+            Cursor.visible = true;
+            Cursor.lockState = CursorLockMode.None;
+            EnsureEventSystem();
+        }
+
+        private static void QuitGame()
+        {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
         }
 
         private void BuildResolutionList()
@@ -401,16 +708,44 @@ namespace SoftBodySnake.Gameplay
             Canvas canvas = canvasObject.GetComponent<Canvas>();
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
             canvas.sortingOrder = 32000;
+            GraphicRaycaster raycaster = canvasObject.GetComponent<GraphicRaycaster>();
+            raycaster.blockingObjects = GraphicRaycaster.BlockingObjects.None;
             CanvasScaler scaler = canvasObject.GetComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1920f, 1080f);
             scaler.matchWidthOrHeight = 0.5f;
 
-            GameObject overlay = CreateImage(canvasObject.transform, "Overlay", new Color(0.015f, 0.025f, 0.035f, 0.82f));
-            Stretch(overlay.GetComponent<RectTransform>());
-            menuRoot = overlay;
+            GameObject mainOverlay = CreateImage(canvasObject.transform, "Main Menu", new Color(0.015f, 0.025f, 0.035f, 0.90f));
+            Stretch(mainOverlay.GetComponent<RectTransform>());
+            mainMenuRoot = mainOverlay;
 
-            GameObject panel = CreateImage(overlay.transform, "Panel", new Color(0.055f, 0.085f, 0.105f, 0.98f));
+            GameObject mainPanel = CreateImage(mainOverlay.transform, "Panel", new Color(0.055f, 0.085f, 0.105f, 0.98f));
+            SetRect(mainPanel.GetComponent<RectTransform>(), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(620f, 560f));
+            CreateText(mainPanel.transform, "SOFT BODY SNAKE", 42, TextAnchor.MiddleCenter,
+                new Vector2(0f, -80f), new Vector2(540f, 70f));
+            Text subtitle = CreateText(mainPanel.transform, "FEM", 20, TextAnchor.MiddleCenter,
+                new Vector2(0f, -135f), new Vector2(540f, 35f));
+            subtitle.color = new Color(0.60f, 0.86f, 0.94f, 1f);
+
+            Button start = CreateButton(mainPanel.transform, "Начать игру", new Vector2(0f, -225f), new Vector2(360f, 64f));
+            start.onClick.AddListener(BeginGame);
+            Button settings = CreateButton(mainPanel.transform, "Настройки", new Vector2(0f, -310f), new Vector2(360f, 64f));
+            settings.onClick.AddListener(OpenSettings);
+            Button exit = CreateButton(mainPanel.transform, "Выход", new Vector2(0f, -395f), new Vector2(360f, 64f));
+            exit.onClick.AddListener(QuitGame);
+
+            GameObject settingsOverlay = CreateImage(canvasObject.transform, "Graphics Settings", new Color(0.015f, 0.025f, 0.035f, 0.90f));
+            Stretch(settingsOverlay.GetComponent<RectTransform>());
+            settingsRoot = settingsOverlay;
+            Image settingsBackdrop = settingsOverlay.GetComponent<Image>();
+            settingsBackdrop.raycastTarget = true;
+            Button dismissOpenDropdown = settingsOverlay.AddComponent<Button>();
+            dismissOpenDropdown.targetGraphic = settingsBackdrop;
+            dismissOpenDropdown.transition = Selectable.Transition.None;
+            dismissOpenDropdown.navigation = new Navigation { mode = Navigation.Mode.None };
+            dismissOpenDropdown.onClick.AddListener(RuntimeDropdown.CloseOpenList);
+
+            GameObject panel = CreateImage(settingsOverlay.transform, "Panel", new Color(0.055f, 0.085f, 0.105f, 0.98f));
             SetRect(panel.GetComponent<RectTransform>(), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(760f, 570f));
 
             CreateText(panel.transform, "Графика", 32, TextAnchor.MiddleCenter,
@@ -425,43 +760,36 @@ namespace SoftBodySnake.Gameplay
                 new Vector2(0f, -398f), new Vector2(680f, 42f));
             statusText.color = new Color(0.60f, 0.86f, 0.94f, 1f);
 
-            Button apply = CreateButton(panel.transform, "Применить", new Vector2(-165f, -485f), new Vector2(270f, 58f));
+            Button apply = CreateButton(panel.transform, "Применить", new Vector2(-230f, -485f), new Vector2(210f, 58f));
             apply.onClick.AddListener(ApplyAndSave);
-            Button close = CreateButton(panel.transform, "Закрыть", new Vector2(165f, -485f), new Vector2(270f, 58f));
-            close.onClick.AddListener(() => SetMenuOpen(false));
+            Button close = CreateButton(panel.transform, "Назад", new Vector2(0f, -485f), new Vector2(210f, 58f));
+            close.onClick.AddListener(CloseSettings);
+            Button returnToMenu = CreateButton(panel.transform, "Главное меню", new Vector2(230f, -485f), new Vector2(210f, 58f));
+            returnToMenu.onClick.AddListener(ReturnToMainMenu);
+            returnToMainMenuButton = returnToMenu.gameObject;
 
             launcherRoot = CreateButton(canvasObject.transform, "Настройки", new Vector2(-118f, -44f), new Vector2(210f, 54f)).gameObject;
             RectTransform launcherRect = launcherRoot.GetComponent<RectTransform>();
             launcherRect.anchorMin = launcherRect.anchorMax = new Vector2(1f, 1f);
             launcherRect.pivot = new Vector2(1f, 1f);
-            launcherRoot.GetComponent<Button>().onClick.AddListener(() => SetMenuOpen(true));
+            launcherRoot.GetComponent<Button>().onClick.AddListener(OpenSettings);
 
-            menuRoot.SetActive(false);
-            menuOpen = false;
+            mainMenuRoot.SetActive(true);
+            settingsRoot.SetActive(false);
+            launcherRoot.SetActive(false);
+            returnToMainMenuButton.SetActive(false);
+            settingsOpen = false;
+            gameStarted = false;
+            Debug.Log("UI_EVENT_SYSTEM_READY mainMenu=True input=Mouse", this);
         }
 
-        private static Dropdown CreateRow(Transform parent, string label, float y, IReadOnlyList<string> options)
+        private static RuntimeDropdown CreateRow(Transform parent, string label, float y, IReadOnlyList<string> options)
         {
             CreateText(parent, label, 22, TextAnchor.MiddleLeft,
                 new Vector2(-205f, y), new Vector2(250f, 50f));
 
-            GameObject dropdownObject = DefaultControls.CreateDropdown(default);
-            dropdownObject.name = label;
-            dropdownObject.transform.SetParent(parent, false);
-            SetRect(dropdownObject.GetComponent<RectTransform>(), new Vector2(0.5f, 1f), new Vector2(135f, y), new Vector2(400f, 52f));
-            StyleSelectable(dropdownObject, new Color(0.09f, 0.14f, 0.17f, 1f));
-            Dropdown dropdown = dropdownObject.GetComponent<Dropdown>();
-            dropdown.template.sizeDelta = new Vector2(0f, 260f);
-            dropdown.ClearOptions();
-            var optionList = new List<string>(options.Count);
-            for (int i = 0; i < options.Count; i++)
-                optionList.Add(options[i]);
-            dropdown.AddOptions(optionList);
-            foreach (Text text in dropdownObject.GetComponentsInChildren<Text>(true))
-            {
-                text.fontSize = 20;
-                text.color = Color.white;
-            }
+            var dropdown = new RuntimeDropdown(parent, label, y);
+            dropdown.AddOptions(options);
             return dropdown;
         }
 
@@ -476,6 +804,7 @@ namespace SoftBodySnake.Gameplay
             text.text = label;
             text.fontSize = 21;
             text.color = Color.white;
+            text.raycastTarget = false;
             return buttonObject.GetComponent<Button>();
         }
 
@@ -496,6 +825,7 @@ namespace SoftBodySnake.Gameplay
             text.fontSize = fontSize;
             text.alignment = alignment;
             text.color = Color.white;
+            text.raycastTarget = false;
             return text;
         }
 
@@ -503,7 +833,9 @@ namespace SoftBodySnake.Gameplay
         {
             GameObject imageObject = new GameObject(name, typeof(RectTransform), typeof(Image));
             imageObject.transform.SetParent(parent, false);
-            imageObject.GetComponent<Image>().color = color;
+            Image image = imageObject.GetComponent<Image>();
+            image.color = color;
+            image.raycastTarget = false;
             return imageObject;
         }
 
@@ -541,13 +873,37 @@ namespace SoftBodySnake.Gameplay
 
         private static void EnsureEventSystem()
         {
-            if (EventSystem.current != null)
-                return;
+            EventSystem eventSystem = EventSystem.current;
+            if (eventSystem == null)
+                eventSystem = FindAnyObjectByType<EventSystem>(FindObjectsInactive.Include);
 
-            GameObject eventObject = new GameObject("Runtime Event System", typeof(EventSystem));
-            DontDestroyOnLoad(eventObject);
-            InputSystemUIInputModule module = eventObject.AddComponent<InputSystemUIInputModule>();
-            module.AssignDefaultActions();
+            if (eventSystem == null)
+            {
+                GameObject eventObject = new GameObject(
+                    "Runtime Event System",
+                    typeof(EventSystem),
+                    typeof(InputSystemUIInputModule));
+                DontDestroyOnLoad(eventObject);
+                eventSystem = eventObject.GetComponent<EventSystem>();
+            }
+
+            eventSystem.gameObject.SetActive(true);
+            eventSystem.enabled = true;
+            eventSystem.sendNavigationEvents = true;
+
+            InputSystemUIInputModule inputModule = eventSystem.GetComponent<InputSystemUIInputModule>();
+            if (inputModule == null)
+                inputModule = eventSystem.gameObject.AddComponent<InputSystemUIInputModule>();
+            inputModule.enabled = true;
+            if (inputModule.actionsAsset == null)
+                inputModule.AssignDefaultActions();
+
+            BaseInputModule[] modules = eventSystem.GetComponents<BaseInputModule>();
+            for (int i = 0; i < modules.Length; i++)
+            {
+                if (modules[i] != inputModule)
+                    modules[i].enabled = false;
+            }
         }
     }
 }
