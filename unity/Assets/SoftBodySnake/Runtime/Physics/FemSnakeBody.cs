@@ -16,6 +16,54 @@ namespace SoftBodySnake.Physics
     {
         public const int NodesPerSection = 3;
 
+        /// <summary>
+        /// Contact information collected during the most recent Step call.
+        /// Arena limits are limits for section centres; the solver keeps the
+        /// current body radius inside those limits. A head impact is reported
+        /// only when the head is moving into a wall above the configured speed.
+        /// </summary>
+        public struct BoundaryContactReport
+        {
+            public bool AnyContact;
+            public bool HeadContact;
+            public bool HeadImpact;
+            public bool HeadSelfContact;
+            public bool HeadSelfImpact;
+            public Vector2 HeadNormal;
+            public Vector2 HeadSelfNormal;
+            public Vector2 HeadForward;
+            public Vector2 HeadTravelDirection;
+            public Vector2 HeadSelfDirection;
+            public float HeadImpactSpeed;
+            public float HeadSelfImpactSpeed;
+            public float HeadClosingSpeed;
+            public float HeadSelfClosingSpeed;
+            public bool HeadImpactIsDirect;
+            public bool HeadSelfImpactIsDirect;
+            public int Sequence;
+
+            public void Clear(int sequence)
+            {
+                AnyContact = false;
+                HeadContact = false;
+                HeadImpact = false;
+                HeadSelfContact = false;
+                HeadSelfImpact = false;
+                HeadNormal = Vector2.zero;
+                HeadSelfNormal = Vector2.zero;
+                HeadForward = Vector2.zero;
+                HeadTravelDirection = Vector2.zero;
+                HeadSelfDirection = Vector2.zero;
+                HeadImpactSpeed = 0f;
+                HeadSelfImpactSpeed = 0f;
+                HeadClosingSpeed = 0f;
+                HeadSelfClosingSpeed = 0f;
+                HeadImpactIsDirect = false;
+                HeadSelfImpactIsDirect = false;
+                Sequence = sequence;
+            }
+        }
+
         private struct Element
         {
             public int a;
@@ -52,12 +100,26 @@ namespace SoftBodySnake.Physics
         private Vector2[] sectionCenters;
         private Vector2[] sectionTangents;
         private Vector2[] sectionVelocities;
+        private float lastPropulsionAcceleration;
+        private float lastSteeringAcceleration;
 
         private float currentRadiusScale = 1f;
         private float targetRadiusScale = 1f;
         private Vector2 lastDirection = Vector2.right;
         private float currentSubstep;
         private float inverseSubstepSquared;
+        private float systemTimestep = -1f;
+        private bool massSystemDirty = true;
+
+        private bool arenaBoundsEnabled;
+        private Vector2 arenaMinimum;
+        private Vector2 arenaMaximum;
+        private float arenaBodyMargin;
+        private float arenaRestitution;
+        private float arenaTangentialDamping;
+        private float arenaHeadImpactSpeed = 1.2f;
+        private int boundaryContactSequence;
+        private BoundaryContactReport lastBoundaryContact;
 
         public FemSnakeBody(
             FemSnakeSettings settings,
@@ -85,14 +147,39 @@ namespace SoftBodySnake.Physics
             BuildTopology();
             ResizeScratchArrays();
             RefreshMassAndSystem(1f / 120f);
+            lastBoundaryContact.Clear(boundaryContactSequence);
         }
 
         public int SectionCount => sectionCount;
         public int NodeCount => positions.Length;
         public int ElementCount => elements.Length;
+        public FemSnakeSettings Settings => settings;
         public float CurrentRadiusScale => currentRadiusScale;
         public float TargetRadiusScale => targetRadiusScale;
         public float CurrentRadius => settings.baseRadius * currentRadiusScale;
+        public float LastPropulsionAcceleration => lastPropulsionAcceleration;
+        public float LastSteeringAcceleration => lastSteeringAcceleration;
+        /// <summary>Python-compatible movement multiplier earned by growth.</summary>
+        public float SpeedScale
+        {
+            get
+            {
+                int addedSections = Mathf.Max(0, sectionCount - settings.initialSections);
+                return Mathf.Min(
+                    settings.maxSpeedGrowthScale,
+                    1f + addedSections * settings.speedGrowthPerSection);
+            }
+        }
+
+        /// <summary>Current physical head tangent, pointing from the head into free space.</summary>
+        public Vector2 HeadForward
+        {
+            get
+            {
+                UpdateSectionFrames();
+                return sectionTangents[0];
+            }
+        }
         public float CurrentRestLength
         {
             get
@@ -116,6 +203,10 @@ namespace SoftBodySnake.Physics
         public IReadOnlyList<Vector2> Positions => positions;
         public IReadOnlyList<Vector2> Velocities => velocities;
         public IReadOnlyList<float> SegmentLengthScales => segmentLengthScales;
+        public bool ArenaBoundsEnabled => arenaBoundsEnabled;
+        public Vector2 ArenaMinimum => arenaMinimum;
+        public Vector2 ArenaMaximum => arenaMaximum;
+        public BoundaryContactReport LastBoundaryContact => lastBoundaryContact;
 
         public Vector2 HeadPosition
         {
@@ -209,6 +300,7 @@ namespace SoftBodySnake.Physics
             if (!(frameDt > 0f) || !float.IsFinite(frameDt))
                 throw new ArgumentOutOfRangeException(nameof(frameDt));
 
+            lastBoundaryContact.Clear(boundaryContactSequence);
             int substeps = Mathf.Max(1, settings.substeps);
             float dt = frameDt / substeps;
             for (int substep = 0; substep < substeps; substep++)
@@ -266,6 +358,80 @@ namespace SoftBodySnake.Physics
             return true;
         }
 
+        /// <summary>
+        /// Restores the initial FEM topology and state while retaining configured
+        /// arena limits. This lets a game restart the simulation without
+        /// recreating the controller or its authored visual skin.
+        /// </summary>
+        public void Reset(Vector2 origin, Vector2 initialDirection)
+        {
+            sectionCount = settings.initialSections;
+            currentRadiusScale = 1f;
+            targetRadiusScale = 1f;
+            lastDirection = Normalise(initialDirection, Vector2.right);
+
+            restPositions = MakeRestPositions(sectionCount);
+            positions = new Vector2[sectionCount * NodesPerSection];
+            velocities = new Vector2[positions.Length];
+            segmentLengthScales = new float[sectionCount - 1];
+            Array.Fill(segmentLengthScales, 1f);
+
+            Vector2 across = Perpendicular(lastDirection);
+            for (int i = 0; i < positions.Length; i++)
+            {
+                Vector2 material = restPositions[i];
+                positions[i] = origin + lastDirection * material.x + across * material.y;
+            }
+
+            BuildTopology();
+            ResizeScratchArrays();
+            RefreshMassAndSystem(currentSubstep > 0f ? currentSubstep : 1f / 120f);
+            boundaryContactSequence++;
+            lastBoundaryContact.Clear(boundaryContactSequence);
+        }
+
+        /// <summary>
+        /// Configures soft planar wall contacts. Bounds describe the playable
+        /// centre region; the solver keeps the current body radius inside it.
+        /// Slow contacts slide, while a fast head impact is reported through
+        /// LastBoundaryContact for the gameplay layer.
+        /// </summary>
+        public void ConfigureArenaBounds(
+            Vector2 minimum,
+            Vector2 maximum,
+            float bodyMargin = 0f,
+            float restitution = 0.08f,
+            float tangentialDamping = 0.92f,
+            float headImpactSpeed = 1.2f)
+        {
+            if (!IsFinite(minimum) || !IsFinite(maximum) ||
+                maximum.x <= minimum.x || maximum.y <= minimum.y)
+                throw new ArgumentException("Arena bounds must be finite and have positive size.");
+
+            arenaBoundsEnabled = true;
+            arenaMinimum = minimum;
+            arenaMaximum = maximum;
+            arenaBodyMargin = Mathf.Max(0f, bodyMargin);
+            // Match Python's soft wall response even when an older serialized
+            // session still supplies the preview value 0.05.
+            arenaRestitution = Mathf.Max(0.08f, Mathf.Clamp01(restitution));
+            arenaTangentialDamping = Mathf.Clamp01(tangentialDamping);
+            // The legacy caller (the game session) still passes 3.5 from an
+            // older scene. Python's direct-impact threshold is the safety
+            // floor for defeat events; a lower explicit test threshold remains
+            // useful for deterministic validation.
+            arenaHeadImpactSpeed = Mathf.Min(
+                Mathf.Max(0f, headImpactSpeed),
+                settings.defeatMinImpactSpeed);
+            lastBoundaryContact.Clear(boundaryContactSequence);
+        }
+
+        public void ClearArenaBounds()
+        {
+            arenaBoundsEnabled = false;
+            lastBoundaryContact.Clear(boundaryContactSequence);
+        }
+
         public float ElasticEnergy()
         {
             float energy = 0f;
@@ -308,8 +474,10 @@ namespace SoftBodySnake.Physics
         {
             currentSubstep = dt;
             inverseSubstepSquared = 1f / (dt * dt);
-            UpdateGrowth(dt);
-            RefreshMassAndSystem(dt);
+            if (UpdateGrowth(dt))
+                massSystemDirty = true;
+            if (massSystemDirty || Mathf.Abs(systemTimestep - dt) > 1e-8f)
+                RefreshMassAndSystem(dt);
             UpdateSectionFrames();
             ComputeExternalForces(target, drive);
 
@@ -353,21 +521,42 @@ namespace SoftBodySnake.Physics
                 velocities[i] = (positions[i] - oldPositions[i]) / dt * damping;
                 velocities[i] = Vector2.ClampMagnitude(velocities[i], settings.maxVelocity);
             }
+
+            // Resolve walls after the unconstrained velocity is known. This
+            // preserves the incoming head speed for impact reporting and lets
+            // the contact response damp the next frame instead of being
+            // overwritten by the velocity-from-position update above.
+            ResolveArenaBounds();
         }
 
-        private void UpdateGrowth(float dt)
+        private bool UpdateGrowth(float dt)
         {
+            bool changed = false;
             float radialBlend = 1f - Mathf.Exp(-settings.radiusGrowthRate * dt);
-            currentRadiusScale = Mathf.Lerp(currentRadiusScale, targetRadiusScale, radialBlend);
+            float nextRadiusScale = Mathf.Lerp(currentRadiusScale, targetRadiusScale, radialBlend);
+            if (nextRadiusScale != currentRadiusScale)
+            {
+                currentRadiusScale = nextRadiusScale;
+                changed = true;
+            }
 
             float longitudinalBlend = 1f - Mathf.Exp(-settings.longitudinalGrowthRate * dt);
             for (int i = 0; i < segmentLengthScales.Length; i++)
-                segmentLengthScales[i] = Mathf.Lerp(segmentLengthScales[i], 1f, longitudinalBlend);
+            {
+                float nextScale = Mathf.Lerp(segmentLengthScales[i], 1f, longitudinalBlend);
+                if (nextScale == segmentLengthScales[i])
+                    continue;
+                segmentLengthScales[i] = nextScale;
+                changed = true;
+            }
+            return changed;
         }
 
         private void ComputeExternalForces(Vector2 target, bool drive)
         {
             Array.Clear(forces, 0, forces.Length);
+            lastPropulsionAcceleration = 0f;
+            lastSteeringAcceleration = 0f;
             for (int section = 0; section < sectionCount; section++)
             {
                 Vector2 tangent = sectionTangents[section];
@@ -400,12 +589,21 @@ namespace SoftBodySnake.Physics
             float forwardSpeed = Vector2.Dot(HeadVelocity, forward);
 
             float lengthRatio = sectionCount / Mathf.Max(1f, settings.initialSections);
-            float loadCompensation = lengthRatio * currentRadiusScale * currentRadiusScale;
+            float loadCompensation =
+                (1f + (lengthRatio - 1f) * settings.propulsionLoadCompensation) *
+                currentRadiusScale;
+            float speedScale = SpeedScale;
+            float desiredSpeed = settings.targetSpeed * speedScale;
             float propulsion = Mathf.Clamp(
-                (settings.targetSpeed - forwardSpeed) * settings.driveGain * loadCompensation,
+                (desiredSpeed - forwardSpeed) * settings.driveGain * loadCompensation *
+                settings.propulsionMassCompensation,
                 0f,
-                settings.maxPropulsionAcceleration * loadCompensation);
-            float steering = steeringAngle / Mathf.PI * settings.maxSteeringAcceleration;
+                settings.maxPropulsionAcceleration * loadCompensation * speedScale *
+                settings.propulsionMassCompensation);
+            float steering = steeringAngle / Mathf.PI * settings.maxSteeringAcceleration *
+                             settings.steeringMassCompensation;
+            lastPropulsionAcceleration = propulsion;
+            lastSteeringAcceleration = steering;
             Vector2 acceleration = forward * propulsion + normalToForward * steering;
 
             for (int across = 0; across < NodesPerSection; across++)
@@ -635,7 +833,9 @@ namespace SoftBodySnake.Physics
                 UpdateSectionFrames();
                 for (int first = 0; first < sectionCount; first++)
                 {
-                    for (int second = first + settings.selfContactNeighbourSkip + 1;
+                    // Python ignores section index differences <= neighbour_skip;
+                    // the first eligible remote section is therefore skip + 2.
+                    for (int second = first + settings.selfContactNeighbourSkip + 2;
                          second < sectionCount;
                          second++)
                     {
@@ -649,6 +849,39 @@ namespace SoftBodySnake.Physics
                         float penetration = diameter - distance;
                         int firstNode = first * NodesPerSection;
                         int secondNode = second * NodesPerSection;
+
+                        if (first == 0)
+                        {
+                            Vector2 relativeVelocity = RowCentre(velocities, firstNode) -
+                                                         RowCentre(velocities, secondNode);
+                            float impactSpeed = Mathf.Max(0f, -Vector2.Dot(relativeVelocity, normal));
+                            Vector2 headVelocity = RowCentre(velocities, firstNode);
+                            Vector2 towardRemote = -normal;
+                            Vector2 travel = Normalise(headVelocity, sectionTangents[0]);
+                            bool direct =
+                                Vector2.Dot(sectionTangents[0], towardRemote) >= settings.defeatDirectCosine &&
+                                Vector2.Dot(travel, towardRemote) >= settings.defeatDirectCosine &&
+                                distance <= 2f * settings.baseRadius * currentRadiusScale *
+                                    settings.defeatBodyDistanceFactor;
+                            lastBoundaryContact.HeadSelfContact = true;
+                            lastBoundaryContact.HeadSelfDirection = towardRemote;
+                            lastBoundaryContact.HeadSelfClosingSpeed = Mathf.Max(
+                                lastBoundaryContact.HeadSelfClosingSpeed, impactSpeed);
+                            if (impactSpeed >= lastBoundaryContact.HeadSelfImpactSpeed)
+                            {
+                                lastBoundaryContact.HeadSelfNormal = normal;
+                                lastBoundaryContact.HeadSelfImpactSpeed = impactSpeed;
+                            }
+                            if (direct && impactSpeed >= arenaHeadImpactSpeed &&
+                                !lastBoundaryContact.HeadSelfImpact)
+                            {
+                                lastBoundaryContact.HeadSelfImpact = true;
+                                lastBoundaryContact.HeadSelfImpactIsDirect = true;
+                                boundaryContactSequence++;
+                                lastBoundaryContact.Sequence = boundaryContactSequence;
+                            }
+                        }
+
                         float firstInverseMass = 1f / RowMass(firstNode);
                         float secondInverseMass = 1f / RowMass(secondNode);
                         float sum = firstInverseMass + secondInverseMass;
@@ -664,6 +897,120 @@ namespace SoftBodySnake.Physics
                             positions[secondNode + across] += secondCorrection;
                         }
                     }
+                }
+            }
+        }
+
+        private void ResolveArenaBounds()
+        {
+            if (!arenaBoundsEnabled)
+                return;
+
+            float radius = settings.baseRadius * currentRadiusScale;
+            float margin = Mathf.Max(arenaBodyMargin, radius * settings.collisionRadiusFactor);
+            float minX = arenaMinimum.x + margin;
+            float maxX = arenaMaximum.x - margin;
+            float minY = arenaMinimum.y + margin;
+            float maxY = arenaMaximum.y - margin;
+            if (maxX < minX || maxY < minY)
+                return;
+
+            for (int section = 0; section < sectionCount; section++)
+            {
+                int node = section * NodesPerSection;
+                Vector2 centre = RowCentre(positions, node);
+                Vector2 rowVelocity = RowCentre(velocities, node);
+                Vector2 correction = Vector2.zero;
+                Vector2 normal = Vector2.zero;
+
+                if (centre.x < minX)
+                {
+                    correction.x = minX - centre.x;
+                    normal += Vector2.right;
+                }
+                else if (centre.x > maxX)
+                {
+                    correction.x = maxX - centre.x;
+                    normal += Vector2.left;
+                }
+                if (centre.y < minY)
+                {
+                    correction.y = minY - centre.y;
+                    normal += Vector2.up;
+                }
+                else if (centre.y > maxY)
+                {
+                    correction.y = maxY - centre.y;
+                    normal += Vector2.down;
+                }
+
+                // The position solver clamps a fast crossing exactly onto the
+                // wall before this pass. Treat an outward velocity at that edge
+                // as a contact as well; otherwise the impact would be invisible
+                // because the strict position comparisons above are false.
+                const float edgeTolerance = 1e-4f;
+                if (normal.sqrMagnitude <= 1e-12f)
+                {
+                    if (centre.x >= maxX - edgeTolerance && rowVelocity.x > 0f)
+                        normal = Vector2.left;
+                    else if (centre.x <= minX + edgeTolerance && rowVelocity.x < 0f)
+                        normal = Vector2.right;
+                    else if (centre.y >= maxY - edgeTolerance && rowVelocity.y > 0f)
+                        normal = Vector2.down;
+                    else if (centre.y <= minY + edgeTolerance && rowVelocity.y < 0f)
+                        normal = Vector2.up;
+                }
+
+                if (normal.sqrMagnitude <= 1e-12f)
+                    continue;
+
+                normal.Normalize();
+                float normalVelocity = Vector2.Dot(rowVelocity, normal);
+                float impactSpeed = Mathf.Max(0f, -normalVelocity);
+                Vector2 tangent = new Vector2(-normal.y, normal.x);
+
+                for (int across = 0; across < NodesPerSection; across++)
+                    positions[node + across] += correction;
+
+                float outwardVelocity = Mathf.Min(0f, normalVelocity);
+                float tangentVelocity = Vector2.Dot(rowVelocity, tangent) * arenaTangentialDamping;
+                Vector2 resolvedVelocity = normal * (-outwardVelocity * arenaRestitution) +
+                                            tangent * tangentVelocity;
+                Vector2 velocityDelta = resolvedVelocity - rowVelocity;
+                for (int across = 0; across < NodesPerSection; across++)
+                    velocities[node + across] += velocityDelta;
+
+                lastBoundaryContact.AnyContact = true;
+                if (section != 0)
+                    continue;
+
+                lastBoundaryContact.HeadContact = true;
+                if (impactSpeed < lastBoundaryContact.HeadImpactSpeed)
+                    continue;
+
+                lastBoundaryContact.HeadNormal = normal;
+                lastBoundaryContact.HeadImpactSpeed = impactSpeed;
+                lastBoundaryContact.HeadClosingSpeed = impactSpeed;
+                Vector2 outward = -normal;
+                Vector2 headForward = sectionTangents[0];
+                Vector2 travel = Normalise(rowVelocity, headForward);
+                Vector2 nose = centre + headForward * (2f * CurrentRadius * 0.52f);
+                bool nearWall =
+                    (outward.x < -0.5f && nose.x <= arenaMinimum.x + settings.defeatWallTolerance) ||
+                    (outward.x > 0.5f && nose.x >= arenaMaximum.x - settings.defeatWallTolerance) ||
+                    (outward.y < -0.5f && nose.y <= arenaMinimum.y + settings.defeatWallTolerance) ||
+                    (outward.y > 0.5f && nose.y >= arenaMaximum.y - settings.defeatWallTolerance);
+                bool direct = nearWall &&
+                              Vector2.Dot(headForward, outward) >= settings.defeatDirectCosine &&
+                              Vector2.Dot(travel, outward) >= settings.defeatDirectCosine;
+                lastBoundaryContact.HeadForward = headForward;
+                lastBoundaryContact.HeadTravelDirection = travel;
+                if (direct && impactSpeed >= arenaHeadImpactSpeed)
+                {
+                    lastBoundaryContact.HeadImpact = true;
+                    lastBoundaryContact.HeadImpactIsDirect = true;
+                    boundaryContactSequence++;
+                    lastBoundaryContact.Sequence = boundaryContactSequence;
                 }
             }
         }
@@ -705,6 +1052,8 @@ namespace SoftBodySnake.Physics
                 systemDiagonal[element.b] += weight * Vector2.Dot(element.gradB, element.gradB);
                 systemDiagonal[element.c] += weight * Vector2.Dot(element.gradC, element.gradC);
             }
+            systemTimestep = dt;
+            massSystemDirty = false;
         }
 
         private void AddRowMass(int firstNode, float rowMass, float outerWeight, float middleWeight)

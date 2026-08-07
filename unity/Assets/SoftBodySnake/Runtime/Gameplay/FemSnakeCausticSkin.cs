@@ -25,6 +25,7 @@ namespace SoftBodySnake.Gameplay
         private Vector3[] normals;
         private Vector2[] uv;
         private int[] triangles;
+        private bool topologyDirty;
 
         private void Awake()
         {
@@ -111,11 +112,21 @@ namespace SoftBodySnake.Gameplay
                 uv[vertex + 1] = new Vector2(u * 3.5f, 1f);
             }
 
-            mesh.Clear(false);
-            mesh.vertices = vertices;
-            mesh.normals = normals;
-            mesh.uv = uv;
-            mesh.triangles = triangles;
+            if (topologyDirty)
+            {
+                mesh.Clear(false);
+                mesh.vertices = vertices;
+                mesh.normals = normals;
+                mesh.uv = uv;
+                mesh.triangles = triangles;
+                topologyDirty = false;
+            }
+            else
+            {
+                // Topology, UVs and upward normals only change when growth adds
+                // a section. Upload positions alone during ordinary frames.
+                mesh.vertices = vertices;
+            }
             mesh.RecalculateTangents();
             mesh.RecalculateBounds();
         }
@@ -140,6 +151,7 @@ namespace SoftBodySnake.Gameplay
             normals = new Vector3[sampleCount * 2];
             uv = new Vector2[sampleCount * 2];
             triangles = new int[(sampleCount - 1) * 6];
+            topologyDirty = true;
             for (int sample = 0; sample < sampleCount - 1; sample++)
             {
                 int triangle = sample * 6;

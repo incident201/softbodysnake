@@ -25,6 +25,12 @@ namespace SoftBodySnake.Editor
         private const int TextureWidth = 2048;
         private const int TextureHeight = 1152;
 
+        internal const string RuntimeSandMeshPath = Generated + "/SandRuntimeMesh.asset";
+        internal const string RuntimeSandAlbedoPath = Generated + "/SandRuntimeAlbedo.asset";
+        internal const string RuntimeSandNormalPath = Generated + "/SandRuntimeNormal.asset";
+        internal const string RuntimeSandMaskPath = Generated + "/SandRuntimeMask.asset";
+        internal const string RuntimeSandMaterialPath = Generated + "/SandRuntimeMaterial.mat";
+
         private static readonly List<Vector2> Trail = BuildTrailPoints();
 
         [MenuItem("Soft Body Snake/Build HDRP LookDev")]
@@ -43,6 +49,7 @@ namespace SoftBodySnake.Editor
             Texture2D detail = CreateSandDetailTexture();
             Material sandMaterial = CreateSandMaterial(albedo, normal, mask, detail);
             Mesh sandMesh = AssetDatabase.LoadAssetAtPath<Mesh>(Generated + "/SandMesh.asset") ?? CreateSandMesh();
+            EnsureRuntimeSandAssets();
             DiffusionProfileSettings snakeDiffusion = CreateSnakeDiffusionProfile();
 
             CreateSandObject(sandMesh, sandMaterial);
@@ -107,6 +114,7 @@ namespace SoftBodySnake.Editor
             string[] paths =
             {
                 Generated + "/SandMaterial.mat",
+                RuntimeSandMaterialPath,
                 Generated + "/SandDetailMap.asset",
                 Generated + "/SnakeDiffusionProfile.asset",
                 Generated + "/SnakeCausticTexture.asset",
@@ -138,6 +146,11 @@ namespace SoftBodySnake.Editor
 
         private static Mesh CreateSandMesh()
         {
+            return CreateSandMesh(true, "Sand_Field_Physical_Relief", Generated + "/SandMesh.asset");
+        }
+
+        private static Mesh CreateSandMesh(bool includeAuthoredTrail, string meshName, string assetPath)
+        {
             int vertexCount = MeshX * MeshZ;
             var vertices = new Vector3[vertexCount];
             var uv = new Vector2[vertexCount];
@@ -152,7 +165,7 @@ namespace SoftBodySnake.Editor
                     float nx = x / (float)(MeshX - 1);
                     float worldX = (nx - 0.5f) * FieldWidth;
                     int index = z * MeshX + x;
-                    vertices[index] = new Vector3(worldX, SurfaceHeight(worldX, worldZ), worldZ);
+                    vertices[index] = new Vector3(worldX, SurfaceHeight(worldX, worldZ, includeAuthoredTrail), worldZ);
                     uv[index] = new Vector2(nx, nz);
                 }
             }
@@ -174,7 +187,7 @@ namespace SoftBodySnake.Editor
 
             var mesh = new Mesh
             {
-                name = "Sand_Field_Physical_Relief",
+                name = meshName,
                 indexFormat = IndexFormat.UInt32,
                 vertices = vertices,
                 uv = uv,
@@ -183,11 +196,16 @@ namespace SoftBodySnake.Editor
             mesh.RecalculateNormals();
             mesh.RecalculateTangents();
             mesh.RecalculateBounds();
-            AssetDatabase.CreateAsset(mesh, Generated + "/SandMesh.asset");
+            AssetDatabase.CreateAsset(mesh, assetPath);
             return mesh;
         }
 
         private static float SurfaceHeight(float x, float z)
+        {
+            return SurfaceHeight(x, z, true);
+        }
+
+        private static float SurfaceHeight(float x, float z, bool includeAuthoredTrail)
         {
             float warped = (Mathf.PerlinNoise(x * 0.045f + 13.1f, z * 0.045f + 7.4f) - 0.5f) * 2f;
             float diagonal = x * 0.30f + z * 0.52f + warped * 1.10f;
@@ -196,10 +214,13 @@ namespace SoftBodySnake.Editor
             float rolling = (Fbm(x * 0.11f + 8.7f, z * 0.11f + 3.2f, 4) - 0.5f) * 0.065f;
             float y = broad + rolling;
 
-            float d = RoughTrailDistance(x, z);
-            float groove = Mathf.Exp(-Square(d / 0.40f));
-            float rim = Mathf.Exp(-Square((d - 0.54f) / 0.14f));
-            y += -0.105f * groove + 0.045f * rim;
+            if (includeAuthoredTrail)
+            {
+                float d = RoughTrailDistance(x, z);
+                float groove = Mathf.Exp(-Square(d / 0.40f));
+                float rim = Mathf.Exp(-Square((d - 0.54f) / 0.14f));
+                y += -0.105f * groove + 0.045f * rim;
+            }
 
             float edge = Mathf.Min(FieldWidth * 0.5f - Mathf.Abs(x), FieldDepth * 0.5f - Mathf.Abs(z));
             float borderGroove = Mathf.Exp(-Square((edge - 0.38f) / 0.075f));
@@ -213,7 +234,15 @@ namespace SoftBodySnake.Editor
 
         private static Texture2D CreateAlbedoTexture()
         {
-            var texture = NewTexture("Sand_Albedo", false);
+            return CreateAlbedoTexture(true, "Sand_Albedo", Generated + "/SandAlbedo.asset");
+        }
+
+        private static Texture2D CreateAlbedoTexture(
+            bool includeAuthoredTrail,
+            string textureName,
+            string assetPath)
+        {
+            var texture = NewTexture(textureName, false);
             var pixels = new Color[TextureWidth * TextureHeight];
             for (int y = 0; y < TextureHeight; y++)
             {
@@ -229,9 +258,14 @@ namespace SoftBodySnake.Editor
                     float fine = Hash01(x, y) - 0.5f;
                     float grain = 0.22f * low + 0.35f * medium + 0.43f * fine;
 
-                    float d = RoughTrailDistance(wx, wz);
-                    float compacted = Mathf.Exp(-Square(d / 0.43f));
-                    float rim = Mathf.Exp(-Square((d - 0.54f) / 0.15f));
+                    float compacted = 0f;
+                    float rim = 0f;
+                    if (includeAuthoredTrail)
+                    {
+                        float d = RoughTrailDistance(wx, wz);
+                        compacted = Mathf.Exp(-Square(d / 0.43f));
+                        rim = Mathf.Exp(-Square((d - 0.54f) / 0.15f));
+                    }
                     float frameX = Mathf.Min(Mathf.Abs(wx - 14.10f), Mathf.Abs(wx + 14.10f));
                     float frameZ = Mathf.Min(Mathf.Abs(wz - 8.05f), Mathf.Abs(wz + 7.83f));
                     float frameLine = Mathf.Min(frameX, frameZ);
@@ -251,13 +285,21 @@ namespace SoftBodySnake.Editor
             }
             texture.SetPixels(pixels);
             texture.Apply(true, false);
-            AssetDatabase.CreateAsset(texture, Generated + "/SandAlbedo.asset");
+            AssetDatabase.CreateAsset(texture, assetPath);
             return texture;
         }
 
         private static Texture2D CreateNormalTexture()
         {
-            var texture = NewTexture("Sand_Normal", true);
+            return CreateNormalTexture(true, "Sand_Normal", Generated + "/SandNormal.asset");
+        }
+
+        private static Texture2D CreateNormalTexture(
+            bool includeAuthoredTrail,
+            string textureName,
+            string assetPath)
+        {
+            var texture = NewTexture(textureName, true);
             var pixels = new Color[TextureWidth * TextureHeight];
             float du = FieldWidth / TextureWidth;
             float dv = FieldDepth / TextureHeight;
@@ -267,10 +309,10 @@ namespace SoftBodySnake.Editor
                 for (int x = 0; x < TextureWidth; x++)
                 {
                     float wx = (x / (float)(TextureWidth - 1) - 0.5f) * FieldWidth;
-                    float left = MicroHeight(wx - du, wz);
-                    float right = MicroHeight(wx + du, wz);
-                    float down = MicroHeight(wx, wz - dv);
-                    float up = MicroHeight(wx, wz + dv);
+                    float left = MicroHeight(wx - du, wz, includeAuthoredTrail);
+                    float right = MicroHeight(wx + du, wz, includeAuthoredTrail);
+                    float down = MicroHeight(wx, wz - dv, includeAuthoredTrail);
+                    float up = MicroHeight(wx, wz + dv, includeAuthoredTrail);
                     float dx = (right - left) / (2f * du);
                     float dz = (up - down) / (2f * dv);
                     Vector3 n = new Vector3(-dx, -dz, 1f).normalized;
@@ -279,13 +321,21 @@ namespace SoftBodySnake.Editor
             }
             texture.SetPixels(pixels);
             texture.Apply(true, false);
-            AssetDatabase.CreateAsset(texture, Generated + "/SandNormal.asset");
+            AssetDatabase.CreateAsset(texture, assetPath);
             return texture;
         }
 
         private static Texture2D CreateMaskTexture()
         {
-            var texture = NewTexture("Sand_Mask", true);
+            return CreateMaskTexture(true, "Sand_Mask", Generated + "/SandMask.asset");
+        }
+
+        private static Texture2D CreateMaskTexture(
+            bool includeAuthoredTrail,
+            string textureName,
+            string assetPath)
+        {
+            var texture = NewTexture(textureName, true);
             var pixels = new Color[TextureWidth * TextureHeight];
             for (int y = 0; y < TextureHeight; y++)
             {
@@ -294,8 +344,12 @@ namespace SoftBodySnake.Editor
                 {
                     float wx = (x / (float)(TextureWidth - 1) - 0.5f) * FieldWidth;
                     float fine = Fbm(wx * 3.8f + 5.1f, wz * 3.8f + 17.2f, 3) - 0.5f;
-                    float d = DistanceToTrail(new Vector2(wx, wz));
-                    float compacted = Mathf.Exp(-Square(d / 0.52f));
+                    float compacted = 0f;
+                    if (includeAuthoredTrail)
+                    {
+                        float d = DistanceToTrail(new Vector2(wx, wz));
+                        compacted = Mathf.Exp(-Square(d / 0.52f));
+                    }
                     float ao = Mathf.Clamp01(0.93f - compacted * 0.10f + fine * 0.05f);
                     float smoothness = Mathf.Clamp01(0.18f + compacted * 0.110f + fine * 0.045f);
                     pixels[y * TextureWidth + x] = new Color(0f, ao, 1f, smoothness);
@@ -303,7 +357,7 @@ namespace SoftBodySnake.Editor
             }
             texture.SetPixels(pixels);
             texture.Apply(true, false);
-            AssetDatabase.CreateAsset(texture, Generated + "/SandMask.asset");
+            AssetDatabase.CreateAsset(texture, assetPath);
             return texture;
         }
 
@@ -406,21 +460,47 @@ namespace SoftBodySnake.Editor
 
         private static float MicroHeight(float x, float z)
         {
+            return MicroHeight(x, z, true);
+        }
+
+        private static float MicroHeight(float x, float z, bool includeAuthoredTrail)
+        {
             float medium = (Fbm(x * 3.4f + 12.4f, z * 3.4f + 3.7f, 3) - 0.5f) * 0.019f;
             float fine = (Fbm(x * 15.0f + 4.2f, z * 15.0f + 18.6f, 2) - 0.5f) * 0.009f;
-            float d = RoughTrailDistance(x, z);
-            float churnMask = Mathf.Exp(-Square((d - 0.54f) / 0.18f));
+            float churnMask = 0f;
+            if (includeAuthoredTrail)
+            {
+                float d = RoughTrailDistance(x, z);
+                churnMask = Mathf.Exp(-Square((d - 0.54f) / 0.18f));
+            }
             float churn = (Fbm(x * 10.5f + 44.1f, z * 10.5f + 2.6f, 2) - 0.5f) * 0.018f * churnMask;
             return medium + fine + churn;
         }
 
         private static Material CreateSandMaterial(Texture2D albedo, Texture2D normal, Texture2D mask, Texture2D detail)
         {
+            return CreateSandMaterial(
+                albedo,
+                normal,
+                mask,
+                detail,
+                "M_Sand_HDRP",
+                Generated + "/SandMaterial.mat");
+        }
+
+        private static Material CreateSandMaterial(
+            Texture2D albedo,
+            Texture2D normal,
+            Texture2D mask,
+            Texture2D detail,
+            string materialName,
+            string assetPath)
+        {
             Shader shader = Shader.Find("HDRP/Lit");
             if (shader == null)
                 throw new InvalidOperationException("HDRP/Lit shader was not found. The project is not using HDRP.");
 
-            var material = new Material(shader) { name = "M_Sand_HDRP" };
+            var material = new Material(shader) { name = materialName };
             material.SetColor("_BaseColor", Color.white);
             material.SetTexture("_BaseColorMap", albedo);
             material.SetTexture("_NormalMap", normal);
@@ -437,8 +517,35 @@ namespace SoftBodySnake.Editor
             material.SetFloat("_CoatMask", 0f);
             material.SetFloat("_AORemapMin", 0.20f);
             HDMaterial.ValidateMaterial(material);
-            AssetDatabase.CreateAsset(material, Generated + "/SandMaterial.mat");
+            AssetDatabase.CreateAsset(material, assetPath);
             return material;
+        }
+
+        internal static void EnsureRuntimeSandAssets()
+        {
+            Texture2D albedo = AssetDatabase.LoadAssetAtPath<Texture2D>(RuntimeSandAlbedoPath) ??
+                               CreateAlbedoTexture(false, "Sand_Runtime_Albedo", RuntimeSandAlbedoPath);
+            Texture2D normal = AssetDatabase.LoadAssetAtPath<Texture2D>(RuntimeSandNormalPath) ??
+                               CreateNormalTexture(false, "Sand_Runtime_Normal", RuntimeSandNormalPath);
+            Texture2D mask = AssetDatabase.LoadAssetAtPath<Texture2D>(RuntimeSandMaskPath) ??
+                             CreateMaskTexture(false, "Sand_Runtime_Mask", RuntimeSandMaskPath);
+            Mesh mesh = AssetDatabase.LoadAssetAtPath<Mesh>(RuntimeSandMeshPath) ??
+                        CreateSandMesh(false, "Sand_Field_Runtime_Clean_Relief", RuntimeSandMeshPath);
+            Texture2D detail = AssetDatabase.LoadAssetAtPath<Texture2D>(Generated + "/SandDetailMap.asset");
+            if (detail == null)
+                detail = CreateSandDetailTexture();
+            if (AssetDatabase.LoadAssetAtPath<Material>(RuntimeSandMaterialPath) == null)
+            {
+                CreateSandMaterial(
+                    albedo,
+                    normal,
+                    mask,
+                    detail,
+                    "M_Sand_Runtime_HDRP",
+                    RuntimeSandMaterialPath);
+            }
+            EditorUtility.SetDirty(mesh);
+            AssetDatabase.SaveAssets();
         }
 
         private static void CreateSandObject(Mesh mesh, Material material)

@@ -6,6 +6,18 @@ The active Unity 6.5 HDRP project lives in `unity/`. Open that directory in
 Unity Hub. The old empty URP/HDRP template projects are not part of the
 repository anymore.
 
+`Assets/SoftBodySnake/Scenes/Game.unity` is the production vertical slice. It
+uses the approved Blender runtime mesh with the reviewed gel/shell materials,
+soft caustics, sand relief and a persistent compacted-sand trail. `R` resets
+the session and clears the trail, `Space` pauses/resumes, and mouse movement
+drives the FEM head. Apple pickup increments the score, adds a tail section and
+gradually thickens the body; fast wall or self-body impacts end the round.
+
+To regenerate the scene after changing lookdev assets, run
+`Soft Body Snake/Build Production Game Scene` from the Unity editor. The
+diagnostic scenes remain `VisualSliceLookDev.unity` and `FEMMotionPreview.unity`;
+the Python renderer and tests are retained as a reference/regression suite.
+
 2D-игра с видом сверху, где желейная змейка является настоящим деформируемым
 телом из треугольных конечных элементов. Голова активно ползёт к курсору, а всё
 остальное тело пассивно тянется за ней под действием FEM-упругости, инерции,

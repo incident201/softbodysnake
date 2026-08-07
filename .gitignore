@@ -7,7 +7,7 @@ dist/
 *.egg-info/
 
 # Unity generated state (the project source lives in /unity).
-/unity/[Ll]ibrary/
+/unity/[Ll]ibrary*/
 /unity/[Tt]emp/
 /unity/[Oo]bj/
 /unity/[Bb]uild/
@@ -15,5 +15,6 @@ dist/
 /unity/[Ll]ogs/
 /unity/[Uu]ser[Ss]ettings/
 /unity/[Mm]emoryCaptures/
+/unity_template_archive/
 *.csproj
 *.sln
