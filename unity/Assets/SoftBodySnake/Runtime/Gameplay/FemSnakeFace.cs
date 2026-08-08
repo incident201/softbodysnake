@@ -10,6 +10,7 @@ namespace SoftBodySnake.Gameplay
         [SerializeField] private Transform rightEye;
         [SerializeField] private Transform leftPupil;
         [SerializeField] private Transform rightPupil;
+        private int lastFaceRevision = int.MinValue;
 
         private void LateUpdate()
         {
@@ -36,6 +37,8 @@ namespace SoftBodySnake.Gameplay
             if (surface == null || leftEye == null || rightEye == null ||
                 leftPupil == null || rightPupil == null)
                 return;
+            if (lastFaceRevision == surface.SurfaceRevision)
+                return;
 
             Vector3 forward = Vector3.ProjectOnPlane(surface.HeadForward, Vector3.up).normalized;
             if (forward.sqrMagnitude < 1e-8f)
@@ -47,6 +50,7 @@ namespace SoftBodySnake.Gameplay
 
             PositionEye(leftEye, leftPupil, head, forward, side, -1f, radius, pupilOutward);
             PositionEye(rightEye, rightPupil, head, forward, side, 1f, radius, pupilOutward);
+            lastFaceRevision = surface.SurfaceRevision;
         }
 
         private static void PositionEye(

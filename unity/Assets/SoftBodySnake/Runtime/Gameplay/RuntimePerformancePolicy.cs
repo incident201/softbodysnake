@@ -10,6 +10,7 @@ namespace SoftBodySnake.Gameplay
     public static class RuntimePerformancePolicy
     {
         public const float FemTimestep = 1f / 60f;
+        public const int FrameRateLimit = 60;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void Initialise()
@@ -26,6 +27,13 @@ namespace SoftBodySnake.Gameplay
 
         private static void ApplyToLoadedScene()
         {
+            // A fixed 60 FPS presentation cap keeps rendering aligned with the
+            // simulation cadence. vSync must be disabled for targetFrameRate to
+            // control desktop frame pacing and for a VRR display to present each
+            // completed frame immediately inside its adaptive-sync range.
+            QualitySettings.vSyncCount = 0;
+            Application.targetFrameRate = FrameRateLimit;
+
             FemSnakeController[] controllers = Object.FindObjectsByType<FemSnakeController>(
                 FindObjectsInactive.Include);
             for (int i = 0; i < controllers.Length; i++)

@@ -12,7 +12,7 @@ namespace SoftBodySnake.Physics
     /// to the section centres later; the simulation itself remains on the sand
     /// plane, matching the original top-down game.
     /// </summary>
-    public sealed class FemSnakeBody
+    public sealed class FemSnakeBody : IDisposable
     {
         public const int NodesPerSection = 3;
 
@@ -100,6 +100,14 @@ namespace SoftBodySnake.Physics
         private Vector2[] sectionCenters;
         private Vector2[] sectionTangents;
         private Vector2[] sectionVelocities;
+        private GpuProjectiveDynamicsSolver gpuProjectiveSolver;
+        private GpuProjectiveDynamicsSolver.ElementData[] gpuElements;
+        private bool gpuSolverUnavailable;
+        private bool gpuSolverLogged;
+        private bool gpuSubstepPending;
+        private float gpuPendingSubstep;
+        private int simulationRevision;
+        private double simulatedTime;
         private float lastPropulsionAcceleration;
         private float lastSteeringAcceleration;
 
@@ -147,6 +155,7 @@ namespace SoftBodySnake.Physics
             BuildTopology();
             ResizeScratchArrays();
             RefreshMassAndSystem(1f / 120f);
+            TryInitialiseGpuSolver();
             lastBoundaryContact.Clear(boundaryContactSequence);
         }
 
@@ -204,6 +213,12 @@ namespace SoftBodySnake.Physics
         public IReadOnlyList<Vector2> Velocities => velocities;
         public IReadOnlyList<float> SegmentLengthScales => segmentLengthScales;
         public bool ArenaBoundsEnabled => arenaBoundsEnabled;
+        public int SimulationRevision => simulationRevision;
+        public double SimulatedTime => simulatedTime;
+        public string ProjectiveSolverBackend => gpuProjectiveSolver != null && !gpuSolverUnavailable
+            ? "GPU Compute Shader"
+            : "CPU C# fallback";
+        public bool UsesAsynchronousGpuPipeline => gpuProjectiveSolver != null && !gpuSolverUnavailable;
         public Vector2 ArenaMinimum => arenaMinimum;
         public Vector2 ArenaMaximum => arenaMaximum;
         public BoundaryContactReport LastBoundaryContact => lastBoundaryContact;
@@ -297,14 +312,26 @@ namespace SoftBodySnake.Physics
         /// </summary>
         public void Step(float frameDt, Vector2 target, bool drive = true)
         {
+            TryStep(frameDt, target, drive);
+        }
+
+        /// <summary>
+        /// Attempts to submit a simulation step. The asynchronous GPU backend
+        /// returns false while its previous result is still in flight, allowing
+        /// the caller to retain and accumulate that elapsed time.
+        /// </summary>
+        public bool TryStep(float frameDt, Vector2 target, bool drive = true)
+        {
             if (!(frameDt > 0f) || !float.IsFinite(frameDt))
                 throw new ArgumentOutOfRangeException(nameof(frameDt));
 
             lastBoundaryContact.Clear(boundaryContactSequence);
             int substeps = Mathf.Max(1, settings.substeps);
             float dt = frameDt / substeps;
+            bool accepted = false;
             for (int substep = 0; substep < substeps; substep++)
-                StepSubstep(dt, target, drive);
+                accepted |= StepSubstep(dt, target, drive);
+            return accepted;
         }
 
         /// <summary>
@@ -313,6 +340,7 @@ namespace SoftBodySnake.Physics
         /// </summary>
         public bool Grow()
         {
+            ResetGpuPipeline();
             targetRadiusScale = Mathf.Min(
                 settings.maximumRadiusScale,
                 targetRadiusScale + settings.radiusGrowthPerFood);
@@ -355,6 +383,7 @@ namespace SoftBodySnake.Physics
             ResizeScratchArrays();
             RefreshMassAndSystem(currentSubstep > 0f ? currentSubstep : 1f / 120f);
             ResolveSelfContacts();
+            simulationRevision++;
             return true;
         }
 
@@ -365,6 +394,7 @@ namespace SoftBodySnake.Physics
         /// </summary>
         public void Reset(Vector2 origin, Vector2 initialDirection)
         {
+            ResetGpuPipeline();
             sectionCount = settings.initialSections;
             currentRadiusScale = 1f;
             targetRadiusScale = 1f;
@@ -388,6 +418,7 @@ namespace SoftBodySnake.Physics
             RefreshMassAndSystem(currentSubstep > 0f ? currentSubstep : 1f / 120f);
             boundaryContactSequence++;
             lastBoundaryContact.Clear(boundaryContactSequence);
+            simulationRevision++;
         }
 
         /// <summary>
@@ -470,7 +501,38 @@ namespace SoftBodySnake.Physics
             return true;
         }
 
-        private void StepSubstep(float dt, Vector2 target, bool drive)
+        private bool StepSubstep(float dt, Vector2 target, bool drive)
+        {
+            TryInitialiseGpuSolver();
+            bool canPipelineGpu = gpuProjectiveSolver != null && settings.substeps == 1;
+            if (canPipelineGpu && gpuSubstepPending)
+            {
+                GpuProjectiveDynamicsSolver.CompletionStatus status;
+                using (SoftBodySnake.Gameplay.SnakePerformanceMarkers.FemGpu.Auto())
+                    status = gpuProjectiveSolver.TryComplete(candidate);
+                if (status == GpuProjectiveDynamicsSolver.CompletionStatus.Pending)
+                    return false;
+                gpuSubstepPending = false;
+
+                if (status == GpuProjectiveDynamicsSolver.CompletionStatus.Failed)
+                {
+                    DisableGpuSolver();
+                    SolveProjectiveDynamicsOnCpu();
+                    canPipelineGpu = false;
+                }
+                FinaliseSolvedSubstep(gpuPendingSubstep);
+            }
+
+            PrepareSubstepInputs(dt, target, drive);
+            if (canPipelineGpu && TryBeginProjectiveDynamicsOnGpu(dt))
+                return true;
+
+            SolveProjectiveDynamicsOnCpu();
+            FinaliseSolvedSubstep(dt);
+            return true;
+        }
+
+        private void PrepareSubstepInputs(float dt, Vector2 target, bool drive)
         {
             currentSubstep = dt;
             inverseSubstepSquared = 1f / (dt * dt);
@@ -490,13 +552,19 @@ namespace SoftBodySnake.Physics
                 predicted[i] = positions[i] + displacement;
                 candidate[i] = predicted[i];
             }
+        }
 
+        private void SolveProjectiveDynamicsOnCpu()
+        {
             for (int iteration = 0; iteration < settings.projectiveIterations; iteration++)
             {
                 BuildProjectiveRightHandSide(candidate, predicted, rhs);
                 SolveSystem(rhs, candidate);
             }
+        }
 
+        private void FinaliseSolvedSubstep(float dt)
+        {
             for (int i = 0; i < positions.Length; i++)
             {
                 Vector2 movement = candidate[i] - oldPositions[i];
@@ -527,6 +595,96 @@ namespace SoftBodySnake.Physics
             // the contact response damp the next frame instead of being
             // overwritten by the velocity-from-position update above.
             ResolveArenaBounds();
+            simulationRevision++;
+            simulatedTime += dt;
+        }
+
+        private void TryInitialiseGpuSolver()
+        {
+            if (gpuSolverUnavailable || gpuProjectiveSolver != null)
+                return;
+            if (!GpuProjectiveDynamicsSolver.TryCreate(out gpuProjectiveSolver))
+                gpuSolverUnavailable = true;
+        }
+
+        private bool TryBeginProjectiveDynamicsOnGpu(float dt)
+        {
+            TryInitialiseGpuSolver();
+            if (gpuProjectiveSolver == null)
+                return false;
+
+            if (gpuElements == null || gpuElements.Length != elements.Length)
+                gpuElements = new GpuProjectiveDynamicsSolver.ElementData[elements.Length];
+            for (int i = 0; i < elements.Length; i++)
+            {
+                Element element = elements[i];
+                gpuElements[i] = new GpuProjectiveDynamicsSolver.ElementData
+                {
+                    a = element.a,
+                    b = element.b,
+                    c = element.c,
+                    segment = element.segment,
+                    gradA = element.gradA,
+                    gradB = element.gradB,
+                    gradC = element.gradC,
+                    weight = elementWeights[i]
+                };
+            }
+
+            bool submitted;
+            using (SoftBodySnake.Gameplay.SnakePerformanceMarkers.FemGpu.Auto())
+            {
+                submitted = gpuProjectiveSolver.BeginSolve(
+                    predicted,
+                    masses,
+                    systemDiagonal,
+                    gpuElements,
+                    segmentLengthScales,
+                    settings.projectiveIterations,
+                    settings.conjugateGradientIterations,
+                    settings.conjugateGradientTolerance,
+                    inverseSubstepSquared,
+                    currentRadiusScale,
+                    candidate);
+            }
+            if (submitted)
+            {
+                gpuSubstepPending = true;
+                gpuPendingSubstep = dt;
+                if (!gpuSolverLogged)
+                {
+                    gpuSolverLogged = true;
+                    Debug.Log($"GPU_FEM_ACTIVE nodes={positions.Length} elements={elements.Length} " +
+                              $"pdIterations={settings.projectiveIterations} cgIterations={settings.conjugateGradientIterations}");
+                }
+                return true;
+            }
+
+            DisableGpuSolver();
+            return false;
+        }
+
+        private void DisableGpuSolver()
+        {
+            gpuProjectiveSolver?.Dispose();
+            gpuProjectiveSolver = null;
+            gpuSubstepPending = false;
+            gpuSolverUnavailable = true;
+        }
+
+        private void ResetGpuPipeline()
+        {
+            gpuProjectiveSolver?.Dispose();
+            gpuProjectiveSolver = null;
+            gpuSubstepPending = false;
+            gpuSolverUnavailable = false;
+        }
+
+        public void Dispose()
+        {
+            gpuProjectiveSolver?.Dispose();
+            gpuProjectiveSolver = null;
+            gpuSubstepPending = false;
         }
 
         private bool UpdateGrowth(float dt)

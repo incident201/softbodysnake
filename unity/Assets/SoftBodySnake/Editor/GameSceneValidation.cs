@@ -4,7 +4,9 @@ using SoftBodySnake.Physics;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
+using UnityEngine.UI;
 
 namespace SoftBodySnake.Editor
 {
@@ -39,6 +41,20 @@ namespace SoftBodySnake.Editor
             Require(session.AppleSpawner == spawner, "Game session is not bound to AppleSpawner.");
             Require(session.TrailField == trail, "Game session is not bound to SnakeTrailField.");
             Require(marker.Apple != null && marker.GameplayCamera != null, "Marker lost apple/camera references.");
+
+            Canvas hudCanvas = hud.GetComponentInParent<Canvas>(true);
+            Require(hudCanvas != null && hudCanvas.renderMode == RenderMode.ScreenSpaceOverlay,
+                "HUD must render as Screen Space Overlay so DLSS/FSR never scales it.");
+            Require(hudCanvas.worldCamera == null,
+                "Overlay HUD must not retain a gameplay-camera reference.");
+
+            ValidateTemporalRenderers(controller.GetComponentsInChildren<Renderer>(true), "snake");
+            ValidateTemporalRenderers(marker.Apple.GetComponentsInChildren<Renderer>(true), "apple");
+            Material shellMaterial = AssetDatabase.LoadAssetAtPath<Material>(
+                "Assets/SoftBodySnake/Generated/SnakeShellMaterial.mat");
+            Require(shellMaterial != null && shellMaterial.HasProperty("_TransparentWritingMotionVec") &&
+                    shellMaterial.GetFloat("_TransparentWritingMotionVec") > 0.5f,
+                "The transparent snake shell must write motion vectors for temporal upscalers.");
 
             Require(trail.HasSandSurfaceBinding, "Trail is not bound to the production sand height field.");
             Require(!trail.UsesLegacyOverlayStrips,
@@ -109,6 +125,16 @@ namespace SoftBodySnake.Editor
                 "Legacy Standard/Unlit materials were found. Do not mass-convert generated HDRP materials; inspect the listed assets first.");
             Debug.Log("HDRP_MATERIAL_AUDIT_COMPLETE hdrp=" + hdrpMaterials + " legacy=" + legacyMaterials +
                       " note=HDRP Wizard migration warning is informational for already-HDRP materials");
+        }
+
+        private static void ValidateTemporalRenderers(Renderer[] renderers, string owner)
+        {
+            Require(renderers != null && renderers.Length > 0, owner + " has no renderers.");
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Require(renderers[i].motionVectorGenerationMode == MotionVectorGenerationMode.Object,
+                    owner + " renderer does not use per-object motion vectors: " + renderers[i].name);
+            }
         }
 
         private static void Require(bool condition, string message)

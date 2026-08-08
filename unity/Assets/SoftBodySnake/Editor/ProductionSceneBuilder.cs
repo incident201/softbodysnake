@@ -70,6 +70,7 @@ namespace SoftBodySnake.Editor
             if (apple == null)
                 throw new InvalidOperationException("The approved apple object was not found.");
             apple.SetActive(true);
+            ConfigureObjectMotionVectors(apple);
 
             Text scoreText = GameObject.Find("Score")?.GetComponent<Text>();
             if (scoreText != null)
@@ -296,7 +297,7 @@ namespace SoftBodySnake.Editor
             renderer.sharedMaterial = material;
             renderer.shadowCastingMode = ShadowCastingMode.Off;
             renderer.receiveShadows = false;
-            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
             renderer.renderingLayerMask = 1u;
             FemSnakeCausticSkin skin = caustic.AddComponent<FemSnakeCausticSkin>();
             skin.Configure(controller, filter);
@@ -335,8 +336,14 @@ namespace SoftBodySnake.Editor
                 renderer.sharedMaterial = material;
             renderer.shadowCastingMode = castsShadow ? ShadowCastingMode.On : ShadowCastingMode.Off;
             renderer.receiveShadows = true;
-            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
             renderer.renderingLayerMask = 2u;
+        }
+
+        private static void ConfigureObjectMotionVectors(GameObject root)
+        {
+            foreach (Renderer renderer in root.GetComponentsInChildren<Renderer>(true))
+                renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
         }
 
         private static Transform CreateArenaBounds()

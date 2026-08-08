@@ -30,13 +30,22 @@ namespace SoftBodySnake.Editor
         [MenuItem("Soft Body Snake/Build/Windows x64 Development")]
         public static void BuildDevelopment()
         {
-            Build("Development", BuildOptions.Development | BuildOptions.ConnectWithProfiler);
+            Build("Development", BuildOptions.Development);
+        }
+
+        [MenuItem("Soft Body Snake/Build/Windows x64 Profiling")]
+        public static void BuildProfiling()
+        {
+            Build("Profiling", BuildOptions.Development | BuildOptions.ConnectWithProfiler);
         }
 
         [MenuItem("Soft Body Snake/Build/Windows x64 Release")]
         public static void BuildRelease()
         {
-            Build("Release", BuildOptions.None);
+            // Release switches from the iteration-friendly Mono backend to
+            // IL2CPP. Unity cannot incrementally reuse a player produced by a
+            // different scripting backend, so this must always be a clean build.
+            Build("Release", BuildOptions.CleanBuildCache);
         }
 
         public static void RunBatchDevelopment()
@@ -124,6 +133,14 @@ namespace SoftBodySnake.Editor
         private static void Build(string configuration, BuildOptions options)
         {
             EnsureLatestDlssRuntime();
+            // Release gameplay spends substantial time in managed deformation
+            // and trail code. IL2CPP gives those loops native code generation;
+            // development builds retain Mono for fast iteration and profiling.
+            PlayerSettings.SetScriptingBackend(
+                NamedBuildTarget.Standalone,
+                configuration == "Release"
+                    ? ScriptingImplementation.IL2CPP
+                    : ScriptingImplementation.Mono2x);
             string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
             string executable = Path.Combine(
                 projectRoot,

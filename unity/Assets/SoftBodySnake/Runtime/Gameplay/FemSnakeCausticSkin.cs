@@ -26,6 +26,7 @@ namespace SoftBodySnake.Gameplay
         private Vector2[] uv;
         private int[] triangles;
         private bool topologyDirty;
+        private int lastSkinRevision = int.MinValue;
 
         private void Awake()
         {
@@ -56,6 +57,7 @@ namespace SoftBodySnake.Gameplay
         {
             controller = owner;
             meshFilter = target;
+            lastSkinRevision = int.MinValue;
             InitialiseIfNeeded();
             UpdateCausticsNow();
         }
@@ -65,6 +67,8 @@ namespace SoftBodySnake.Gameplay
             InitialiseIfNeeded();
             FemSnakeBody body = controller != null ? controller.Body : null;
             if (body == null || mesh == null)
+                return;
+            if (lastSkinRevision == body.SimulationRevision)
                 return;
 
             int sectionCount = body.SectionCount;
@@ -129,6 +133,7 @@ namespace SoftBodySnake.Gameplay
             }
             mesh.RecalculateTangents();
             mesh.RecalculateBounds();
+            lastSkinRevision = body.SimulationRevision;
         }
 
         private void InitialiseIfNeeded()

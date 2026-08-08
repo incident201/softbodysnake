@@ -778,6 +778,7 @@ namespace SoftBodySnake.Editor
             HDMaterial.SetSurfaceType(shellMaterial, true);
             shellMaterial.SetFloat("_BlendMode", 0f);
             shellMaterial.SetFloat("_TransparentDepthPrepassEnable", 0f);
+            shellMaterial.SetFloat("_TransparentWritingMotionVec", 1f);
             shellMaterial.SetFloat("_TransparentBackfaceEnable", 0f);
             shellMaterial.SetFloat("_ReceivesSSRTransparent", 1f);
             shellMaterial.SetFloat("_RefractionModel", 3f);
@@ -799,7 +800,7 @@ namespace SoftBodySnake.Editor
             renderer.sharedMaterial = shellMaterial;
             renderer.shadowCastingMode = ShadowCastingMode.Off;
             renderer.receiveShadows = true;
-            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
             renderer.renderingLayerMask = 2u;
 
         }
@@ -1024,7 +1025,7 @@ namespace SoftBodySnake.Editor
             renderer.sharedMaterial = material;
             renderer.shadowCastingMode = ShadowCastingMode.Off;
             renderer.receiveShadows = true;
-            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
             renderer.renderingLayerMask = 2u;
         }
 
@@ -1195,7 +1196,7 @@ namespace SoftBodySnake.Editor
             renderer.sharedMaterial = material;
             renderer.shadowCastingMode = ShadowCastingMode.Off;
             renderer.receiveShadows = false;
-            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
             Debug.Log($"CAUSTIC_BOUNDS: {mesh.bounds}");
         }
 
@@ -1391,7 +1392,7 @@ namespace SoftBodySnake.Editor
                     renderer.transform.localScale *= 1.45f;
                 renderer.shadowCastingMode = ShadowCastingMode.On;
                 renderer.receiveShadows = true;
-                renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+                renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
             }
         }
 
@@ -1563,9 +1564,8 @@ namespace SoftBodySnake.Editor
         {
             var canvasGo = new GameObject("HUD Canvas");
             Canvas canvas = canvasGo.AddComponent<Canvas>();
-            canvas.renderMode = RenderMode.ScreenSpaceCamera;
-            canvas.worldCamera = camera;
-            canvas.planeDistance = 1f;
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            canvas.worldCamera = null;
             canvas.sortingOrder = 50;
             CanvasScaler scaler = canvasGo.AddComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;

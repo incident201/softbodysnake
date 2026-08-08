@@ -1,6 +1,8 @@
 using System;
+using System.Threading.Tasks;
 using SoftBodySnake.Physics;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace SoftBodySnake.Gameplay
 {
@@ -55,6 +57,7 @@ namespace SoftBodySnake.Gameplay
         private bool sourceDirectionFallback;
         private bool sourceDirectionValidated;
         private bool initialised;
+        private int lastSkinRevision = int.MinValue;
 
         public Mesh RuntimeCoreMesh => coreMesh;
         public Mesh RuntimeShellMesh => shellMesh;
@@ -73,7 +76,8 @@ namespace SoftBodySnake.Gameplay
 
         private void LateUpdate()
         {
-            UpdateSkinNow();
+            using (SnakePerformanceMarkers.ArtSkin.Auto())
+                UpdateSkinNow();
         }
 
         private void OnDestroy()
@@ -95,6 +99,7 @@ namespace SoftBodySnake.Gameplay
             anchoredParts = faceParts ?? Array.Empty<Transform>();
             CaptureAnchorSourceData();
             initialised = false;
+            lastSkinRevision = int.MinValue;
             InitialiseIfNeeded();
         }
 
@@ -103,10 +108,28 @@ namespace SoftBodySnake.Gameplay
             InitialiseIfNeeded();
             if (!initialised || controller == null || controller.Body == null)
                 return;
+            if (lastSkinRevision == controller.Body.SimulationRevision)
+                return;
 
             BuildPath(controller.Body, controller.SandPlaneY);
+            UpdateRendererOrigins();
             DeformBody();
             UpdateAnchoredParts();
+            lastSkinRevision = controller.Body.SimulationRevision;
+        }
+
+        private void UpdateRendererOrigins()
+        {
+            // The dense skin is CPU-deformed, so its object Transform would
+            // otherwise remain stationary and HDRP would output zero object
+            // velocity for the moving silhouette. Following the head section
+            // captures the body's dominant translation in the renderer matrix;
+            // DeformBody converts the exact world-space skin back into this new
+            // local frame, so the visible geometry does not move or change.
+            Vector3 origin = pathPoints[Mathf.Min(1, pathPoints.Length - 1)];
+            coreFilter.transform.position = origin;
+            if (shellFilter != null)
+                shellFilter.transform.position = origin;
         }
 
         private void InitialiseIfNeeded()
@@ -165,10 +188,20 @@ namespace SoftBodySnake.Gameplay
             coreTangents = new Vector4[sourceVertices.Length];
             shellTangents = new Vector4[sourceVertices.Length];
             coreFilter.sharedMesh = coreMesh;
+            ConfigureRendererMotionVectors(coreFilter);
             if (shellFilter != null)
+            {
                 shellFilter.sharedMesh = shellMesh;
+                ConfigureRendererMotionVectors(shellFilter);
+            }
 
             initialised = true;
+        }
+
+        private static void ConfigureRendererMotionVectors(MeshFilter filter)
+        {
+            if (filter != null && filter.TryGetComponent(out MeshRenderer renderer))
+                renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
         }
 
         private void ResolveSourceDirection(Bounds bounds)
@@ -337,7 +370,7 @@ namespace SoftBodySnake.Gameplay
             bool hasNormals = sourceNormals != null && sourceNormals.Length == sourceVertices.Length;
             bool hasTangents = sourceTangents != null && sourceTangents.Length == sourceVertices.Length;
 
-            for (int i = 0; i < sourceVertices.Length; i++)
+            Parallel.For(0, sourceVertices.Length, i =>
             {
                 Vector3 source = sourceVertices[i];
                 float u = sourceHeadU[i];
@@ -386,7 +419,7 @@ namespace SoftBodySnake.Gameplay
                         localShellTangent.z,
                         sourceTangent.w);
                 }
-            }
+            });
 
             coreMesh.vertices = coreVertices;
             coreMesh.normals = coreNormals;

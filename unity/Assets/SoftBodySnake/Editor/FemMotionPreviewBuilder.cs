@@ -180,7 +180,7 @@ namespace SoftBodySnake.Editor
             renderer.sharedMaterial = material;
             renderer.shadowCastingMode = ShadowCastingMode.Off;
             renderer.receiveShadows = false;
-            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
             FemSnakeCausticSkin skin = caustic.AddComponent<FemSnakeCausticSkin>();
             skin.Configure(controller, filter);
             return skin;
@@ -218,7 +218,7 @@ namespace SoftBodySnake.Editor
             renderer.sharedMaterial = material;
             renderer.shadowCastingMode = castsShadow ? ShadowCastingMode.On : ShadowCastingMode.Off;
             renderer.receiveShadows = true;
-            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
             renderer.renderingLayerMask = 2u;
         }
 

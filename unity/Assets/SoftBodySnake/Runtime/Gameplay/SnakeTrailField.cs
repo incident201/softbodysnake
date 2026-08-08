@@ -60,6 +60,12 @@ namespace SoftBodySnake.Gameplay
         private byte[] textureNoiseReady;
         private int textureWidth;
         private int textureHeight;
+        private int dirtyTextureMinX;
+        private int dirtyTextureMinY;
+        private int dirtyTextureMaxX = -1;
+        private int dirtyTextureMaxY = -1;
+        private Color32[] albedoUploadBlock;
+        private Color32[] maskUploadBlock;
         private Bounds sandBounds;
         private int meshColumns;
         private int meshRows;
@@ -71,6 +77,7 @@ namespace SoftBodySnake.Gameplay
         private bool textureDirty;
         private float nextSurfaceUpdate;
         private int runtimeStampCount;
+        private int lastRecordedRevision = int.MinValue;
 #if UNITY_EDITOR
         private bool editorValidationMode;
 #endif
@@ -135,8 +142,15 @@ namespace SoftBodySnake.Gameplay
             if (!Application.isPlaying || !InitialiseRuntimeSurface())
                 return;
 
-            RecordBodyNow();
-            FlushSurfaceIfDue(false);
+            if (controller != null && controller.Body != null &&
+                lastRecordedRevision != controller.Body.SimulationRevision)
+            {
+                using (SnakePerformanceMarkers.TrailRecord.Auto())
+                    RecordBodyNow();
+                lastRecordedRevision = controller.Body.SimulationRevision;
+            }
+            using (SnakePerformanceMarkers.TrailFlush.Auto())
+                FlushSurfaceIfDue(false);
         }
 
         private void OnDestroy()
@@ -176,6 +190,7 @@ namespace SoftBodySnake.Gameplay
             {
                 System.Array.Copy(baseAlbedoPixels, albedoPixels, baseAlbedoPixels.Length);
                 textureDirty = true;
+                MarkTextureDirty(0, 0, textureWidth - 1, textureHeight - 1);
             }
             if (baseMaskPixels != null)
                 System.Array.Copy(baseMaskPixels, maskPixels, baseMaskPixels.Length);
@@ -332,6 +347,7 @@ namespace SoftBodySnake.Gameplay
                 textureCompaction = new float[albedoPixels.Length];
                 textureShoulder = new float[albedoPixels.Length];
                 PrecomputeTextureCoordinatesAndNoise();
+                ResetTextureDirtyBounds();
                 runtimeSandMaterial.SetTexture("_BaseColorMap", runtimeAlbedo);
             }
 
@@ -470,9 +486,12 @@ namespace SoftBodySnake.Gameplay
 
             float compaction = vertexCompaction[index];
             float exposedShoulder = vertexShoulder[index] * (1f - Smooth01(compaction));
-            displacedVertices[index].y =
-                vertex.y - grooveDepth * compaction + shoulderHeight * exposedShoulder;
-            meshDirty = true;
+            float displacedY = vertex.y - grooveDepth * compaction + shoulderHeight * exposedShoulder;
+            if (Mathf.Abs(displacedVertices[index].y - displacedY) > 1e-6f)
+            {
+                displacedVertices[index].y = displacedY;
+                meshDirty = true;
+            }
         }
 
         private void StampTextures(Vector2 point, float radius)
@@ -488,6 +507,7 @@ namespace SoftBodySnake.Gameplay
             float grooveWidth = Mathf.Max(0.01f, radius * grooveRadiusScale);
             float shoulderCentre = radius * shoulderRadiusScale;
             float shoulderWidth = Mathf.Max(0.01f, radius * shoulderSoftness);
+            bool anyChanged = false;
 
             for (int y = minY; y <= maxY; y++)
             {
@@ -506,12 +526,21 @@ namespace SoftBodySnake.Gameplay
                     float disturbedDistance = Mathf.Max(0f, distance + textureEdgeNoise[index]);
                     float compacted = Gaussian(disturbedDistance / grooveWidth);
                     float shoulder = Gaussian((disturbedDistance - shoulderCentre) / shoulderWidth);
-                    textureCompaction[index] = Mathf.Max(textureCompaction[index], compacted);
-                    textureShoulder[index] = Mathf.Max(textureShoulder[index], shoulder);
+                    float nextCompaction = Mathf.Max(textureCompaction[index], compacted);
+                    float nextShoulder = Mathf.Max(textureShoulder[index], shoulder);
+                    if (nextCompaction <= textureCompaction[index] + 1e-6f &&
+                        nextShoulder <= textureShoulder[index] + 1e-6f)
+                        continue;
+                    textureCompaction[index] = nextCompaction;
+                    textureShoulder[index] = nextShoulder;
                     RecolourPixel(index);
+                    anyChanged = true;
                 }
             }
+            if (!anyChanged)
+                return;
             textureDirty = true;
+            MarkTextureDirty(minX, minY, maxX, maxY);
         }
 
         private void RecolourPixel(int index)
@@ -556,14 +585,66 @@ namespace SoftBodySnake.Gameplay
             }
             if (textureDirty)
             {
-                runtimeAlbedo.SetPixels32(albedoPixels);
+                int minX = Mathf.Clamp(dirtyTextureMinX, 0, textureWidth - 1);
+                int minY = Mathf.Clamp(dirtyTextureMinY, 0, textureHeight - 1);
+                int maxX = Mathf.Clamp(dirtyTextureMaxX, minX, textureWidth - 1);
+                int maxY = Mathf.Clamp(dirtyTextureMaxY, minY, textureHeight - 1);
+                int blockWidth = maxX - minX + 1;
+                int blockHeight = maxY - minY + 1;
+                int blockPixels = blockWidth * blockHeight;
+                EnsureUploadBlocks(blockPixels);
+                CopyTextureBlock(albedoPixels, albedoUploadBlock, minX, minY, blockWidth, blockHeight);
+                runtimeAlbedo.SetPixels32(minX, minY, blockWidth, blockHeight, albedoUploadBlock);
                 runtimeAlbedo.Apply(true, false);
                 if (runtimeMask != null && maskPixels != null)
                 {
-                    runtimeMask.SetPixels32(maskPixels);
+                    CopyTextureBlock(maskPixels, maskUploadBlock, minX, minY, blockWidth, blockHeight);
+                    runtimeMask.SetPixels32(minX, minY, blockWidth, blockHeight, maskUploadBlock);
                     runtimeMask.Apply(true, false);
                 }
                 textureDirty = false;
+                ResetTextureDirtyBounds();
+            }
+        }
+
+        private void MarkTextureDirty(int minX, int minY, int maxX, int maxY)
+        {
+            dirtyTextureMinX = Mathf.Min(dirtyTextureMinX, minX);
+            dirtyTextureMinY = Mathf.Min(dirtyTextureMinY, minY);
+            dirtyTextureMaxX = Mathf.Max(dirtyTextureMaxX, maxX);
+            dirtyTextureMaxY = Mathf.Max(dirtyTextureMaxY, maxY);
+        }
+
+        private void ResetTextureDirtyBounds()
+        {
+            dirtyTextureMinX = textureWidth;
+            dirtyTextureMinY = textureHeight;
+            dirtyTextureMaxX = -1;
+            dirtyTextureMaxY = -1;
+        }
+
+        private void EnsureUploadBlocks(int requiredPixels)
+        {
+            // SetPixels32 accepts a larger source array and consumes the block
+            // prefix, so these buffers grow but never allocate during steady play.
+            if (albedoUploadBlock == null || albedoUploadBlock.Length < requiredPixels)
+                albedoUploadBlock = new Color32[requiredPixels];
+            if (runtimeMask != null && (maskUploadBlock == null || maskUploadBlock.Length < requiredPixels))
+                maskUploadBlock = new Color32[requiredPixels];
+        }
+
+        private void CopyTextureBlock(
+            Color32[] source,
+            Color32[] destination,
+            int minX,
+            int minY,
+            int blockWidth,
+            int blockHeight)
+        {
+            for (int row = 0; row < blockHeight; row++)
+            {
+                int sourceStart = (minY + row) * textureWidth + minX;
+                System.Array.Copy(source, sourceStart, destination, row * blockWidth, blockWidth);
             }
         }
 

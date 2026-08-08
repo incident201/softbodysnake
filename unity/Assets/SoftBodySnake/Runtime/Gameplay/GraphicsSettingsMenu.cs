@@ -4,6 +4,7 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.UI;
+using UnityEngine.Rendering;
 using UnityEngine.Rendering.HighDefinition;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
@@ -22,10 +23,11 @@ namespace SoftBodySnake.Gameplay
 
         private const string WidthKey = "graphics.width";
         private const string HeightKey = "graphics.height";
-        private const string RefreshKey = "graphics.refresh";
+        private const string LegacyRefreshKey = "graphics.refresh";
         private const string FullscreenKey = "graphics.fullscreen";
         private const string TechnologyKey = "graphics.upscaler";
         private const string PresetKey = "graphics.upscalerPreset";
+        private const string ShowFpsKey = "graphics.showFps";
 
         private static readonly string[] TechnologyNames = { "DLSS", "FSR 2" };
         private static readonly string[] PresetNames =
@@ -68,25 +70,14 @@ namespace SoftBodySnake.Gameplay
         {
             public readonly int Width;
             public readonly int Height;
-            public readonly RefreshRate RefreshRate;
 
             public DisplayResolution(Resolution resolution)
             {
                 Width = resolution.width;
                 Height = resolution.height;
-                RefreshRate = resolution.refreshRateRatio;
             }
 
-            public string Label
-            {
-                get
-                {
-                    double hertz = RefreshRate.value;
-                    return hertz > 1.0
-                        ? $"{Width} x {Height} @ {hertz:0.##} Hz"
-                        : $"{Width} x {Height}";
-                }
-            }
+            public string Label => $"{Width} x {Height}";
         }
 
         /// <summary>
@@ -295,7 +286,9 @@ namespace SoftBodySnake.Gameplay
         private RuntimeDropdown fullscreenDropdown;
         private RuntimeDropdown technologyDropdown;
         private RuntimeDropdown presetDropdown;
+        private Toggle showFpsToggle;
         private Text statusText;
+        private Text fpsText;
         private bool lastDlssDetected;
         private bool lastFsr2Detected;
         private string lastLoggedUpscalerState;
@@ -304,6 +297,8 @@ namespace SoftBodySnake.Gameplay
         private bool cursorWasVisible;
         private CursorLockMode cursorWasLocked;
         private float timeScaleBeforeMenu = 1f;
+        private float fpsSampleTime;
+        private int fpsSampleFrames;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
@@ -338,6 +333,7 @@ namespace SoftBodySnake.Gameplay
             BuildResolutionList();
             LoadSelections();
             ApplyUpscalerSettings();
+            ConfigureScenePresentation();
             SceneManager.sceneLoaded += HandleSceneLoaded;
         }
 
@@ -364,6 +360,8 @@ namespace SoftBodySnake.Gameplay
             bool fsr2Detected = HDDynamicResolutionPlatformCapabilities.FSR2Detected;
             if (dlssDetected != lastDlssDetected || fsr2Detected != lastFsr2Detected)
                 ApplyUpscalerSettings();
+
+            UpdateFpsCounter();
         }
 
         private void LateUpdate()
@@ -389,6 +387,7 @@ namespace SoftBodySnake.Gameplay
         private void HandleSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             ApplyUpscalerSettings();
+            ConfigureScenePresentation();
             if (!gameStarted)
                 HoldGameplayForMainMenu();
         }
@@ -404,17 +403,19 @@ namespace SoftBodySnake.Gameplay
                     resolution.Width,
                     resolution.Height,
                     FullscreenModes[modeIndex],
-                    resolution.RefreshRate);
+                    Screen.currentResolution.refreshRateRatio);
                 PlayerPrefs.SetInt(WidthKey, resolution.Width);
                 PlayerPrefs.SetInt(HeightKey, resolution.Height);
-                PlayerPrefs.SetInt(RefreshKey, Mathf.RoundToInt((float)resolution.RefreshRate.value));
                 PlayerPrefs.SetInt(FullscreenKey, modeIndex);
             }
 
             PlayerPrefs.SetInt(TechnologyKey, technologyDropdown.Value);
             PlayerPrefs.SetInt(PresetKey, presetDropdown.Value);
+            PlayerPrefs.SetInt(ShowFpsKey, showFpsToggle.isOn ? 1 : 0);
+            PlayerPrefs.DeleteKey(LegacyRefreshKey);
             PlayerPrefs.Save();
             ApplyUpscalerSettings();
+            RefreshFpsCounterVisibility();
             Debug.Log(
                 $"GRAPHICS_SETTINGS_APPLIED resolution={resolutionDropdown.SelectedLabel} " +
                 $"fullscreen={FullscreenNames[fullscreenDropdown.Value]} " +
@@ -484,7 +485,21 @@ namespace SoftBodySnake.Gameplay
 
             camera.allowDynamicResolution = true;
             hdCamera.allowDynamicResolution = true;
-            hdCamera.antialiasing = HDAdditionalCameraData.AntialiasingMode.None;
+
+            // DLSS/FSR 2 provide their own temporal AA. If neither advanced
+            // upscaler is available, retain a high-quality temporal fallback.
+            hdCamera.antialiasing = useDlss || useFsr2
+                ? HDAdditionalCameraData.AntialiasingMode.None
+                : HDAdditionalCameraData.AntialiasingMode.TemporalAntialiasing;
+            hdCamera.TAAQuality = HDAdditionalCameraData.TAAQualityLevel.High;
+
+            // Advanced temporal upscalers require camera, opaque-object and
+            // transparent-object motion vectors. Override these explicitly so
+            // a quality-profile or scene setting cannot silently disable them.
+            hdCamera.customRenderingSettings = true;
+            EnableFrameSetting(hdCamera, FrameSettingsField.MotionVectors);
+            EnableFrameSetting(hdCamera, FrameSettingsField.ObjectMotionVectors);
+            EnableFrameSetting(hdCamera, FrameSettingsField.TransparentsWriteMotionVector);
 
             hdCamera.allowDeepLearningSuperSampling = useDlss;
             hdCamera.deepLearningSuperSamplingUseCustomQualitySettings = true;
@@ -497,6 +512,12 @@ namespace SoftBodySnake.Gameplay
             hdCamera.fidelityFX2SuperResolutionQuality = (uint)preset;
             hdCamera.fidelityFX2SuperResolutionUseCustomAttributes = true;
             hdCamera.fidelityFX2SuperResolutionUseOptimalSettings = true;
+        }
+
+        private static void EnableFrameSetting(HDAdditionalCameraData hdCamera, FrameSettingsField field)
+        {
+            hdCamera.renderingPathCustomFrameSettings.SetEnabled(field, true);
+            hdCamera.renderingPathCustomFrameSettingsOverrideMask.mask[(uint)field] = true;
         }
 
         private static uint DlssQuality(UpscalerPreset preset)
@@ -525,6 +546,7 @@ namespace SoftBodySnake.Gameplay
             settingsRoot.SetActive(false);
             launcherRoot.SetActive(true);
             returnToMainMenuButton.SetActive(true);
+            RefreshFpsCounterVisibility();
 
             SnakeGameSession[] sessions = FindObjectsByType<SnakeGameSession>(FindObjectsInactive.Include, FindObjectsSortMode.None);
             for (int i = 0; i < sessions.Length; i++)
@@ -587,6 +609,7 @@ namespace SoftBodySnake.Gameplay
             launcherRoot.SetActive(false);
             mainMenuRoot.SetActive(true);
             returnToMainMenuButton.SetActive(false);
+            RefreshFpsCounterVisibility();
             HoldGameplayForMainMenu();
             Debug.Log("MAIN_MENU_RETURNED", this);
         }
@@ -624,7 +647,7 @@ namespace SoftBodySnake.Gameplay
             for (int i = 0; i < available.Length; i++)
             {
                 Resolution resolution = available[i];
-                string key = $"{resolution.width}x{resolution.height}@{resolution.refreshRateRatio.value:0.###}";
+                string key = $"{resolution.width}x{resolution.height}";
                 if (seen.Add(key))
                     resolutions.Add(new DisplayResolution(resolution));
             }
@@ -637,7 +660,7 @@ namespace SoftBodySnake.Gameplay
                 int pixels = (right.Width * right.Height).CompareTo(left.Width * left.Height);
                 if (pixels != 0)
                     return pixels;
-                return right.RefreshRate.value.CompareTo(left.RefreshRate.value);
+                return right.Width.CompareTo(left.Width);
             });
 
             resolutionDropdown.ClearOptions();
@@ -651,15 +674,13 @@ namespace SoftBodySnake.Gameplay
         {
             int width = PlayerPrefs.GetInt(WidthKey, Screen.width);
             int height = PlayerPrefs.GetInt(HeightKey, Screen.height);
-            int refresh = PlayerPrefs.GetInt(RefreshKey, Mathf.RoundToInt((float)Screen.currentResolution.refreshRateRatio.value));
             int bestIndex = 0;
             int bestScore = int.MaxValue;
             for (int i = 0; i < resolutions.Count; i++)
             {
                 DisplayResolution candidate = resolutions[i];
                 int score = Mathf.Abs(candidate.Width - width) * 10000 +
-                            Mathf.Abs(candidate.Height - height) * 100 +
-                            Mathf.Abs(Mathf.RoundToInt((float)candidate.RefreshRate.value) - refresh);
+                            Mathf.Abs(candidate.Height - height) * 100;
                 if (score < bestScore)
                 {
                     bestScore = score;
@@ -680,10 +701,12 @@ namespace SoftBodySnake.Gameplay
                 PlayerPrefs.GetInt(PresetKey, 0),
                 0,
                 PresetNames.Length - 1));
+            showFpsToggle.SetIsOnWithoutNotify(PlayerPrefs.GetInt(ShowFpsKey, 0) != 0);
             resolutionDropdown.RefreshShownValue();
             fullscreenDropdown.RefreshShownValue();
             technologyDropdown.RefreshShownValue();
             presetDropdown.RefreshShownValue();
+            RefreshFpsCounterVisibility();
         }
 
         private static int FullscreenIndex(FullScreenMode mode)
@@ -746,7 +769,7 @@ namespace SoftBodySnake.Gameplay
             dismissOpenDropdown.onClick.AddListener(RuntimeDropdown.CloseOpenList);
 
             GameObject panel = CreateImage(settingsOverlay.transform, "Panel", new Color(0.055f, 0.085f, 0.105f, 0.98f));
-            SetRect(panel.GetComponent<RectTransform>(), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(760f, 570f));
+            SetRect(panel.GetComponent<RectTransform>(), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(760f, 650f));
 
             CreateText(panel.transform, "Графика", 32, TextAnchor.MiddleCenter,
                 new Vector2(0f, -42f), new Vector2(680f, 52f));
@@ -755,16 +778,17 @@ namespace SoftBodySnake.Gameplay
             fullscreenDropdown = CreateRow(panel.transform, "Режим экрана", -188f, FullscreenNames);
             technologyDropdown = CreateRow(panel.transform, "Апскейлер", -258f, TechnologyNames);
             presetDropdown = CreateRow(panel.transform, "Пресет", -328f, PresetNames);
+            showFpsToggle = CreateToggleRow(panel.transform, "Счётчик FPS", -398f);
 
             statusText = CreateText(panel.transform, string.Empty, 19, TextAnchor.MiddleCenter,
-                new Vector2(0f, -398f), new Vector2(680f, 42f));
+                new Vector2(0f, -458f), new Vector2(680f, 42f));
             statusText.color = new Color(0.60f, 0.86f, 0.94f, 1f);
 
-            Button apply = CreateButton(panel.transform, "Применить", new Vector2(-230f, -485f), new Vector2(210f, 58f));
+            Button apply = CreateButton(panel.transform, "Применить", new Vector2(-230f, -555f), new Vector2(210f, 58f));
             apply.onClick.AddListener(ApplyAndSave);
-            Button close = CreateButton(panel.transform, "Назад", new Vector2(0f, -485f), new Vector2(210f, 58f));
+            Button close = CreateButton(panel.transform, "Назад", new Vector2(0f, -555f), new Vector2(210f, 58f));
             close.onClick.AddListener(CloseSettings);
-            Button returnToMenu = CreateButton(panel.transform, "Главное меню", new Vector2(230f, -485f), new Vector2(210f, 58f));
+            Button returnToMenu = CreateButton(panel.transform, "Главное меню", new Vector2(230f, -555f), new Vector2(210f, 58f));
             returnToMenu.onClick.AddListener(ReturnToMainMenu);
             returnToMainMenuButton = returnToMenu.gameObject;
 
@@ -774,12 +798,22 @@ namespace SoftBodySnake.Gameplay
             launcherRect.pivot = new Vector2(1f, 1f);
             launcherRoot.GetComponent<Button>().onClick.AddListener(OpenSettings);
 
+            fpsText = CreateText(canvasObject.transform, "", 22, TextAnchor.UpperRight,
+                new Vector2(-28f, -112f), new Vector2(220f, 42f));
+            fpsText.gameObject.name = "FPS Counter";
+            RectTransform fpsRect = fpsText.rectTransform;
+            fpsRect.anchorMin = fpsRect.anchorMax = new Vector2(1f, 1f);
+            fpsRect.pivot = new Vector2(1f, 1f);
+            fpsText.fontStyle = FontStyle.Bold;
+            fpsText.color = new Color(0.82f, 0.96f, 1f, 1f);
+
             mainMenuRoot.SetActive(true);
             settingsRoot.SetActive(false);
             launcherRoot.SetActive(false);
             returnToMainMenuButton.SetActive(false);
             settingsOpen = false;
             gameStarted = false;
+            RefreshFpsCounterVisibility();
             Debug.Log("UI_EVENT_SYSTEM_READY mainMenu=True input=Mouse", this);
         }
 
@@ -791,6 +825,120 @@ namespace SoftBodySnake.Gameplay
             var dropdown = new RuntimeDropdown(parent, label, y);
             dropdown.AddOptions(options);
             return dropdown;
+        }
+
+        private static Toggle CreateToggleRow(Transform parent, string label, float y)
+        {
+            CreateText(parent, label, 22, TextAnchor.MiddleLeft,
+                new Vector2(-205f, y), new Vector2(250f, 50f));
+
+            GameObject toggleObject = DefaultControls.CreateToggle(default);
+            toggleObject.name = label;
+            toggleObject.transform.SetParent(parent, false);
+            SetRect(toggleObject.GetComponent<RectTransform>(), new Vector2(0.5f, 1f),
+                new Vector2(135f, y), new Vector2(400f, 52f));
+
+            Toggle toggle = toggleObject.GetComponent<Toggle>();
+            toggle.navigation = new Navigation { mode = Navigation.Mode.None };
+            Text toggleLabel = toggleObject.GetComponentInChildren<Text>();
+            toggleLabel.text = "Показывать";
+            toggleLabel.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            toggleLabel.fontSize = 20;
+            toggleLabel.color = Color.white;
+            toggleLabel.raycastTarget = false;
+            Image background = toggle.targetGraphic as Image;
+            if (background != null)
+                background.color = new Color(0.09f, 0.14f, 0.17f, 1f);
+            if (toggle.graphic is Image checkmark)
+                checkmark.color = new Color(0.25f, 0.85f, 0.96f, 1f);
+            return toggle;
+        }
+
+        private void UpdateFpsCounter()
+        {
+            if (fpsText == null || !fpsText.gameObject.activeSelf)
+                return;
+
+            fpsSampleTime += Time.unscaledDeltaTime;
+            fpsSampleFrames++;
+            if (fpsSampleTime < 0.25f)
+                return;
+
+            float fps = fpsSampleTime > 1e-5f ? fpsSampleFrames / fpsSampleTime : 0f;
+            fpsText.text = $"{Mathf.RoundToInt(fps)} FPS";
+            fpsSampleTime = 0f;
+            fpsSampleFrames = 0;
+        }
+
+        private void RefreshFpsCounterVisibility()
+        {
+            if (fpsText == null)
+                return;
+            bool visible = gameStarted && showFpsToggle != null && showFpsToggle.isOn;
+            fpsText.gameObject.SetActive(visible);
+            if (visible && string.IsNullOrEmpty(fpsText.text))
+                fpsText.text = "-- FPS";
+            fpsSampleTime = 0f;
+            fpsSampleFrames = 0;
+        }
+
+        private static void ConfigureScenePresentation()
+        {
+            // Overlay canvases are composited after the HDRP camera, keeping the
+            // score and status text at native output resolution instead of the
+            // reduced DLSS/FSR render resolution.
+            SnakeHud[] huds = FindObjectsByType<SnakeHud>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int i = 0; i < huds.Length; i++)
+            {
+                Canvas canvas = huds[i].GetComponentInParent<Canvas>(true);
+                if (canvas == null)
+                    continue;
+                canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+                canvas.worldCamera = null;
+            }
+
+            var temporalRenderers = new HashSet<Renderer>();
+            FemSnakeController[] snakes = FindObjectsByType<FemSnakeController>(
+                FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int snakeIndex = 0; snakeIndex < snakes.Length; snakeIndex++)
+            {
+                Renderer[] snakeRenderers = snakes[snakeIndex].GetComponentsInChildren<Renderer>(true);
+                for (int rendererIndex = 0; rendererIndex < snakeRenderers.Length; rendererIndex++)
+                    temporalRenderers.Add(snakeRenderers[rendererIndex]);
+            }
+
+            AppleSpawner[] spawners = FindObjectsByType<AppleSpawner>(
+                FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int spawnerIndex = 0; spawnerIndex < spawners.Length; spawnerIndex++)
+            {
+                Transform apple = spawners[spawnerIndex].AppleTransform;
+                if (apple == null)
+                    continue;
+                Renderer[] appleRenderers = apple.GetComponentsInChildren<Renderer>(true);
+                for (int rendererIndex = 0; rendererIndex < appleRenderers.Length; rendererIndex++)
+                    temporalRenderers.Add(appleRenderers[rendererIndex]);
+            }
+
+            foreach (Renderer renderer in temporalRenderers)
+                ConfigureTemporalRenderer(renderer);
+        }
+
+        private static void ConfigureTemporalRenderer(Renderer renderer)
+        {
+            if (renderer == null)
+                return;
+            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
+            Material[] materials = renderer.sharedMaterials;
+            for (int materialIndex = 0; materialIndex < materials.Length; materialIndex++)
+            {
+                Material material = materials[materialIndex];
+                if (material == null || !material.HasProperty("_SurfaceType") ||
+                    !material.HasProperty("_TransparentWritingMotionVec") ||
+                    material.GetFloat("_SurfaceType") < 0.5f)
+                    continue;
+                material.SetFloat("_TransparentWritingMotionVec", 1f);
+                HDMaterial.ValidateMaterial(material);
+            }
         }
 
         private static Button CreateButton(Transform parent, string label, Vector2 position, Vector2 size)

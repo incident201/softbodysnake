@@ -181,7 +181,7 @@ MeshRenderer:
   m_ReceiveShadows: 0
   m_DynamicOccludee: 1
   m_StaticShadowCaster: 0
-  m_MotionVectors: 2
+  m_MotionVectors: 1
   m_LightProbeUsage: 1
   m_ReflectionProbeUsage: 1
   m_RayTracingMode: 2
@@ -256,7 +256,7 @@ MeshRenderer:
   m_ReceiveShadows: 0
   m_DynamicOccludee: 1
   m_StaticShadowCaster: 0
-  m_MotionVectors: 2
+  m_MotionVectors: 1
   m_LightProbeUsage: 1
   m_ReflectionProbeUsage: 1
   m_RayTracingMode: 2
@@ -384,8 +384,8 @@ Canvas:
   m_GameObject: {fileID: 81070147}
   m_Enabled: 1
   serializedVersion: 3
-  m_RenderMode: 1
-  m_Camera: {fileID: 843109807}
+  m_RenderMode: 0
+  m_Camera: {fileID: 0}
   m_PlaneDistance: 1
   m_PixelPerfect: 0
   m_ReceivesEvents: 1
@@ -720,7 +720,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: -6073742657318765900, guid: ce415045c617a934fac6f057b3f198f5, type: 3}
       propertyPath: m_MotionVectors
-      value: 2
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: -6073742657318765900, guid: ce415045c617a934fac6f057b3f198f5, type: 3}
       propertyPath: m_RenderingLayerMask
@@ -732,7 +732,7 @@ PrefabInstance:
       objectReference: {fileID: 2100000, guid: 8f06de8f8c57fd945b1f409efa13615b, type: 2}
     - target: {fileID: -4119006319725100462, guid: ce415045c617a934fac6f057b3f198f5, type: 3}
       propertyPath: m_MotionVectors
-      value: 2
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: -4119006319725100462, guid: ce415045c617a934fac6f057b3f198f5, type: 3}
       propertyPath: m_RenderingLayerMask
@@ -748,7 +748,7 @@ PrefabInstance:
       objectReference: {fileID: 4300000, guid: 104db42bb7486d4448830496b8ef3927, type: 2}
     - target: {fileID: -1729478941292567596, guid: ce415045c617a934fac6f057b3f198f5, type: 3}
       propertyPath: m_MotionVectors
-      value: 2
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: -1729478941292567596, guid: ce415045c617a934fac6f057b3f198f5, type: 3}
       propertyPath: m_RenderingLayerMask
@@ -768,7 +768,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 1132316844827814183, guid: ce415045c617a934fac6f057b3f198f5, type: 3}
       propertyPath: m_MotionVectors
-      value: 2
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 1132316844827814183, guid: ce415045c617a934fac6f057b3f198f5, type: 3}
       propertyPath: m_RenderingLayerMask
@@ -780,7 +780,7 @@ PrefabInstance:
       objectReference: {fileID: 2100000, guid: 3a350cac4e39e2140a0b4ebee06caf62, type: 2}
     - target: {fileID: 7570312501933232034, guid: ce415045c617a934fac6f057b3f198f5, type: 3}
       propertyPath: m_MotionVectors
-      value: 2
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 7570312501933232034, guid: ce415045c617a934fac6f057b3f198f5, type: 3}
       propertyPath: m_RenderingLayerMask
@@ -978,7 +978,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: -6854597612338879808, guid: 65daf6d82e539ab4280f4efe798d6a52, type: 3}
       propertyPath: m_MotionVectors
-      value: 2
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: -6854597612338879808, guid: 65daf6d82e539ab4280f4efe798d6a52, type: 3}
       propertyPath: 'm_Materials.Array.data[0]'
@@ -986,7 +986,7 @@ PrefabInstance:
       objectReference: {fileID: 2100000, guid: b66cf1c6c4ab06e49bf6adad99d83b9b, type: 2}
     - target: {fileID: -14994539447287249, guid: 65daf6d82e539ab4280f4efe798d6a52, type: 3}
       propertyPath: m_MotionVectors
-      value: 2
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: -14994539447287249, guid: 65daf6d82e539ab4280f4efe798d6a52, type: 3}
       propertyPath: 'm_Materials.Array.data[0]'
@@ -1010,7 +1010,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 1669912364993956606, guid: 65daf6d82e539ab4280f4efe798d6a52, type: 3}
       propertyPath: m_MotionVectors
-      value: 2
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 1669912364993956606, guid: 65daf6d82e539ab4280f4efe798d6a52, type: 3}
       propertyPath: 'm_Materials.Array.data[0]'
@@ -2116,7 +2116,7 @@ MeshRenderer:
   m_ReceiveShadows: 1
   m_DynamicOccludee: 1
   m_StaticShadowCaster: 0
-  m_MotionVectors: 2
+  m_MotionVectors: 1
   m_LightProbeUsage: 1
   m_ReflectionProbeUsage: 1
   m_RayTracingMode: 2
@@ -2218,7 +2218,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: -2657371221385905479, guid: 18a7ad9c557d6674b8ed124831b9e673, type: 3}
       propertyPath: m_MotionVectors
-      value: 2
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: -2657371221385905479, guid: 18a7ad9c557d6674b8ed124831b9e673, type: 3}
       propertyPath: m_RenderingLayerMask
@@ -2274,7 +2274,7 @@ PrefabInstance:
       objectReference: {fileID: 878355793}
     - target: {fileID: 434638183034746797, guid: 18a7ad9c557d6674b8ed124831b9e673, type: 3}
       propertyPath: m_MotionVectors
-      value: 2
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 434638183034746797, guid: 18a7ad9c557d6674b8ed124831b9e673, type: 3}
       propertyPath: m_RenderingLayerMask
@@ -2290,7 +2290,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 2430184091294812132, guid: 18a7ad9c557d6674b8ed124831b9e673, type: 3}
       propertyPath: m_MotionVectors
-      value: 2
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 2430184091294812132, guid: 18a7ad9c557d6674b8ed124831b9e673, type: 3}
       propertyPath: m_RenderingLayerMask
@@ -2382,7 +2382,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 5004626439402412092, guid: 18a7ad9c557d6674b8ed124831b9e673, type: 3}
       propertyPath: m_MotionVectors
-      value: 2
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 5004626439402412092, guid: 18a7ad9c557d6674b8ed124831b9e673, type: 3}
       propertyPath: m_RenderingLayerMask
@@ -2394,7 +2394,7 @@ PrefabInstance:
       objectReference: {fileID: 2100000, guid: 3c30196aa52c87548bba52ffa4dca2ea, type: 2}
     - target: {fileID: 6553544286775166228, guid: 18a7ad9c557d6674b8ed124831b9e673, type: 3}
       propertyPath: m_MotionVectors
-      value: 2
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 6553544286775166228, guid: 18a7ad9c557d6674b8ed124831b9e673, type: 3}
       propertyPath: m_RenderingLayerMask
@@ -2904,7 +2904,7 @@ MeshRenderer:
   m_ReceiveShadows: 1
   m_DynamicOccludee: 1
   m_StaticShadowCaster: 0
-  m_MotionVectors: 2
+  m_MotionVectors: 1
   m_LightProbeUsage: 1
   m_ReflectionProbeUsage: 1
   m_RayTracingMode: 2

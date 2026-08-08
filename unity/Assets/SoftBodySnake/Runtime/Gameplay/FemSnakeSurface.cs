@@ -41,6 +41,9 @@ namespace SoftBodySnake.Gameplay
         private int cachedRadialSegments = -1;
         private int cachedRingsPerSegment = -1;
         private int cachedCapSegments = -1;
+        private int lastSurfaceRevision = int.MinValue;
+
+        public int SurfaceRevision => lastSurfaceRevision;
 
         public Vector3 HeadPosition { get; private set; }
         public Vector3 HeadForward { get; private set; }
@@ -69,6 +72,8 @@ namespace SoftBodySnake.Gameplay
             if (controller == null)
                 controller = GetComponentInParent<FemSnakeController>();
             if (controller == null || controller.Body == null)
+                return;
+            if (lastSurfaceRevision == controller.Body.SimulationRevision)
                 return;
             UpdateSurface(controller.Body, controller.SandPlaneY);
         }
@@ -111,6 +116,7 @@ namespace SoftBodySnake.Gameplay
 
             HeadPosition = rings[capSegments - 1].center;
             HeadForward = rings[0].axialDirection;
+            lastSurfaceRevision = body.SimulationRevision;
         }
 
         private void FillRings()
