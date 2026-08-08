@@ -37,7 +37,8 @@ namespace SoftBodySnake.Gameplay
         private Vector2 initialOrigin;
         private Vector2 initialDirection;
         private int dispatchedImpactSequence;
-        private float gpuElapsedTime;
+        private float simulationAccumulator;
+        private double latestInputSampleTime;
 
         /// <summary>Raised once for each fast head-wall impact.</summary>
         public event Action<FemSnakeBody.BoundaryContactReport> HeadBoundaryImpact;
@@ -50,6 +51,15 @@ namespace SoftBodySnake.Gameplay
         public float SandPlaneY => sandPlaneY;
         public bool SimulationEnabled => simulationEnabled;
         public bool DriveEnabled => drive;
+        public int LastPhysicsSteps { get; private set; }
+        public long TotalPhysicsSteps { get; private set; }
+        public long CatchUpLimitHits { get; private set; }
+        public double DroppedSimulationTime { get; private set; }
+        public double LastInputToPhysicsMilliseconds { get; private set; }
+        public float SimulationBacklogSteps => settings != null && settings.physicsTimestep > 0f
+            ? simulationAccumulator / settings.physicsTimestep
+            : 0f;
+        public double LastSimulatedInputSampleTime { get; private set; }
         public float PhysicsTimestep => settings != null ? settings.physicsTimestep : 1f / 120f;
         public bool ArenaBoundsConfigured => body != null && body.ArenaBoundsEnabled;
         public FemSnakeBody.BoundaryContactReport LastBoundaryContact =>
@@ -75,46 +85,54 @@ namespace SoftBodySnake.Gameplay
         {
             if (body == null)
                 return;
+            LastPhysicsSteps = 0;
 
             if (!simulationEnabled)
                 return;
 
             ApplyFixedTimestep();
             UpdateTarget();
+            latestInputSampleTime = Time.realtimeSinceStartupAsDouble;
             if (allowDebugGrowthInput && Keyboard.current != null && Keyboard.current.gKey.wasPressedThisFrame)
                 body.Grow();
-            if (body.UsesAsynchronousGpuPipeline)
+            float frameTime = Time.deltaTime;
+            if (!(frameTime > 0f) || !float.IsFinite(frameTime))
+                return;
+
+            float timestep = Mathf.Max(1e-5f, settings.physicsTimestep);
+            const int maximumStepsPerFrame = 4;
+            simulationAccumulator += frameTime;
+            int steps = 0;
+            using (SnakePerformanceMarkers.PhysicsFrame.Auto())
             {
-                float frameTime = Time.deltaTime;
-                // Settings and pause screens intentionally stop scaled time.
-                // Do not submit an invalid zero-duration FEM step while paused.
-                if (!(frameTime > 0f) || !float.IsFinite(frameTime))
-                    return;
-                gpuElapsedTime += frameTime;
-                float maximumGpuStep = Mathf.Max(settings.physicsTimestep, settings.physicsTimestep * 4f);
-                float stepTime = Mathf.Min(gpuElapsedTime, maximumGpuStep);
-                bool accepted;
-                using (SnakePerformanceMarkers.FemTotal.Auto())
-                    accepted = body.TryStep(stepTime, targetOnPlane, drive);
-                if (accepted)
-                    gpuElapsedTime = Mathf.Max(0f, gpuElapsedTime - stepTime);
-                DispatchContactReport();
+                while (simulationAccumulator + 1e-7f >= timestep && steps < maximumStepsPerFrame)
+                {
+                    using (SnakePerformanceMarkers.FemTotal.Auto())
+                        body.Step(timestep, targetOnPlane, drive);
+                    if (steps == 0)
+                    {
+                        LastInputToPhysicsMilliseconds = Math.Max(
+                            0.0,
+                            (Time.realtimeSinceStartupAsDouble - latestInputSampleTime) * 1000.0);
+                    }
+                    LastSimulatedInputSampleTime = latestInputSampleTime;
+                    simulationAccumulator -= timestep;
+                    steps++;
+                    TotalPhysicsSteps++;
+                    DispatchContactReport();
+                }
             }
-        }
-
-        private void FixedUpdate()
-        {
-            if (body == null)
-                return;
-            if (!simulationEnabled)
-                return;
-            if (body.UsesAsynchronousGpuPipeline)
-                return;
-            ApplyFixedTimestep();
-            using (SnakePerformanceMarkers.FemTotal.Auto())
-                body.Step(Time.fixedDeltaTime, targetOnPlane, drive);
-
-            DispatchContactReport();
+            if (steps == maximumStepsPerFrame)
+            {
+                CatchUpLimitHits++;
+                if (simulationAccumulator >= timestep)
+                {
+                    float fractionalRemainder = Mathf.Repeat(simulationAccumulator, timestep);
+                    DroppedSimulationTime += simulationAccumulator - fractionalRemainder;
+                    simulationAccumulator = fractionalRemainder;
+                }
+            }
+            LastPhysicsSteps = steps;
         }
 
         private void DispatchContactReport()
@@ -149,7 +167,10 @@ namespace SoftBodySnake.Gameplay
         {
             simulationEnabled = enabled;
             if (!enabled)
-                gpuElapsedTime = 0f;
+            {
+                simulationAccumulator = 0f;
+                LastPhysicsSteps = 0;
+            }
         }
 
         public void SetDriveEnabled(bool enabled)
@@ -208,6 +229,8 @@ namespace SoftBodySnake.Gameplay
             InitialiseIfNeeded();
             Vector2 safeDirection = direction.sqrMagnitude > 1e-8f ? direction.normalized : initialDirection;
             body.Reset(origin, safeDirection);
+            simulationAccumulator = 0f;
+            LastPhysicsSteps = 0;
             targetOnPlane = origin + safeDirection * 4f;
             dispatchedImpactSequence = body.LastBoundaryContact.Sequence;
             simulationEnabled = true;

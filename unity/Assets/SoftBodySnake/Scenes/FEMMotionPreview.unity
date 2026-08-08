@@ -2557,7 +2557,6 @@ MonoBehaviour:
     femStiffness: 145
     velocityDamping: 1.25
     longitudinalFiberStiffness: 0.82
-    transverseFiberStiffness: 0.88
     longitudinalConstraintIterations: 3
     projectiveIterations: 5
     conjugateGradientIterations: 32

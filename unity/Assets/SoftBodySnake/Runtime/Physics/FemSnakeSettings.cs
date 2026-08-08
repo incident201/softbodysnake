@@ -5,17 +5,19 @@ namespace SoftBodySnake.Physics
 {
     /// <summary>
     /// Parameters for the planar corotational FEM snake.
-    /// Lengths are Unity world units; mass is derived from a circular 3D body,
-    /// not from the area of the 2D simulation strip.
+    /// Lengths are Unity world units; mass is lumped from the area of the
+    /// Python-equivalent planar simulation strip.
     /// </summary>
     [Serializable]
     public sealed class FemSnakeSettings
     {
         [Header("Topology")]
-        [Min(2)] public int initialSections = 18;
+        [Min(2)] public int initialSections = 12;
         [Min(2)] public int maxSections = 96;
-        [Min(0.02f)] public float segmentLength = 0.28f;
-        [Min(0.01f)] public float baseRadius = 0.32f;
+        [Min(0.02f)] public float segmentLength = 0.40f;
+        [Min(0.01f)] public float baseRadius = 0.40f;
+        [Min(2)] public int tailTaperSections = 5;
+        [Range(0.05f, 1f)] public float tailTipRadiusScale = 0.24f;
 
         [Header("Simulation timing")]
         [Tooltip("Fixed FEM step. The Python reference runs at 120 Hz.")]
@@ -24,17 +26,12 @@ namespace SoftBodySnake.Physics
         public bool enforceFixedTimestep = true;
 
         [Header("Material")]
-        [Tooltip("Volumetric density used by m = density * PI * r^2 * length.")]
-        [Min(0.001f)] public float density = 73.6f;
-        // These defaults are the Unity-world normalization of the Python
-        // reference.  The production scene keeps its authored 18/.28/.32
-        // geometry, so stiffness and density are scaled together rather than
-        // copying the Python 2-D numbers literally.
-        [Min(0.1f)] public float femStiffness = 3929f;
+        [Tooltip("Areal density of the planar FEM strip (Python 0.02 px mass/px^2 scaled by 40 px/unit).")]
+        [Min(0.001f)] public float density = 32f;
+        // Python reference values expressed in Unity units at 40 px/unit.
+        [Min(0.1f)] public float femStiffness = 2200f;
         [Min(0f)] public float velocityDamping = 0.42f;
         [Range(0f, 1f)] public float longitudinalFiberStiffness = 0.72f;
-        [Tooltip("Keeps each three-node FEM row close to the biological tube diameter.")]
-        [Range(0f, 1f)] public float transverseFiberStiffness = 0.15f;
         [Min(1)] public int longitudinalConstraintIterations = 2;
 
         [Header("Projective Dynamics")]
@@ -58,10 +55,10 @@ namespace SoftBodySnake.Physics
         [Min(0f)] public float speedGrowthPerSection = 0.004f;
         [Min(1f)] public float maxSpeedGrowthScale = 1.35f;
         [Min(0f)] public float propulsionLoadCompensation = 1f;
-        [Tooltip("Compensates Unity's cylindrical row masses against the Python strip-mass solver for forward pull.")]
-        [Min(0.1f)] public float propulsionMassCompensation = 2.60f;
-        [Tooltip("Equivalent mass compensation for lateral steering; kept separate so speed tuning does not over-bend the body.")]
-        [Min(0.1f)] public float steeringMassCompensation = 1.50f;
+        [Tooltip("Optional gameplay multiplier; Python parity uses 1.")]
+        [Min(0.1f)] public float propulsionMassCompensation = 1f;
+        [Tooltip("Optional gameplay multiplier; Python parity uses 1.")]
+        [Min(0.1f)] public float steeringMassCompensation = 1f;
 
         [Header("Biological growth")]
         [Tooltip("Relative radius increase earned by one food item.")]
@@ -89,6 +86,8 @@ namespace SoftBodySnake.Physics
             maxSections = Mathf.Max(initialSections, maxSections);
             segmentLength = Mathf.Max(0.02f, segmentLength);
             baseRadius = Mathf.Max(0.01f, baseRadius);
+            tailTaperSections = Mathf.Max(2, tailTaperSections);
+            tailTipRadiusScale = Mathf.Clamp(tailTipRadiusScale, 0.05f, 1f);
             physicsTimestep = Mathf.Max(1e-5f, physicsTimestep);
             density = Mathf.Max(0.001f, density);
             femStiffness = Mathf.Max(0.1f, femStiffness);
@@ -109,12 +108,16 @@ namespace SoftBodySnake.Physics
         }
 
         /// <summary>
-        /// Re-applies the Python movement profile to scenes that still contain
-        /// preview-era serialized overrides. Authored geometry, density and FEM
-        /// material stiffness are intentionally left untouched.
+        /// Re-applies the complete Python physics reference, including topology,
+        /// material geometry, areal mass and stiffness.
         /// </summary>
         public void ApplyPythonDynamicsProfile()
         {
+            initialSections = 12;
+            segmentLength = 0.40f;
+            baseRadius = 0.40f;
+            density = 32f;
+            femStiffness = 2200f;
             physicsTimestep = 1f / 120f;
             enforceFixedTimestep = true;
             substeps = 1;
@@ -132,11 +135,12 @@ namespace SoftBodySnake.Physics
             speedGrowthPerSection = 0.004f;
             maxSpeedGrowthScale = 1.35f;
             propulsionLoadCompensation = 1f;
-            propulsionMassCompensation = 2.60f;
-            steeringMassCompensation = 1.50f;
+            propulsionMassCompensation = 1f;
+            steeringMassCompensation = 1f;
             longitudinalFiberStiffness = 0.72f;
-            transverseFiberStiffness = 0.15f;
             longitudinalConstraintIterations = 2;
+            tailTaperSections = 5;
+            tailTipRadiusScale = 0.24f;
             radiusGrowthPerFood = 0.02f;
             maximumRadiusScale = 1.5f;
             radiusGrowthRate = 1.8f;

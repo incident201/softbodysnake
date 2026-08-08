@@ -183,38 +183,9 @@ namespace SoftBodySnake.Editor
             root.transform.rotation = Quaternion.LookRotation(Vector3.right, Vector3.up);
 
             FemSnakeController controller = root.AddComponent<FemSnakeController>();
-            // Python-parity movement profile on the current Unity geometry. Keep
-            // the authored mesh proportions, but use the reference timestep,
-            // speed, damping, steering and soft-material response.
-            controller.Settings.density = 73.6f;
-            controller.Settings.femStiffness = 3929f;
-            controller.Settings.velocityDamping = 0.42f;
-            controller.Settings.longitudinalFiberStiffness = 0.72f;
-            controller.Settings.transverseFiberStiffness = 0.15f;
-            controller.Settings.longitudinalConstraintIterations = 2;
-            controller.Settings.projectiveIterations = 4;
-            controller.Settings.substeps = 1;
-            controller.Settings.maxSubstepDisplacement = 0.20f;
-            controller.Settings.maxVelocity = 7.5f;
-            controller.Settings.targetSpeed = 4f;
-            controller.Settings.driveGain = 28f;
-            controller.Settings.maxPropulsionAcceleration = 65f;
-            controller.Settings.maxSteeringAcceleration = 95f;
-            controller.Settings.targetDeadZone = 0.25f;
-            controller.Settings.tangentialDrag = 0.65f;
-            controller.Settings.lateralDrag = 2.8f;
-            controller.Settings.speedGrowthPerSection = 0.004f;
-            controller.Settings.maxSpeedGrowthScale = 1.35f;
-            controller.Settings.propulsionLoadCompensation = 1f;
-            controller.Settings.propulsionMassCompensation = 2.60f;
-            controller.Settings.steeringMassCompensation = 1.50f;
-            controller.Settings.radiusGrowthPerFood = 0.02f;
-            controller.Settings.maximumRadiusScale = 1.5f;
-            controller.Settings.radiusGrowthRate = 1.8f;
-            controller.Settings.newSegmentInitialLengthScale = 1f;
-            controller.Settings.collisionRadiusFactor = 0.86f;
-            controller.Settings.selfContactStiffness = 0.72f;
-            controller.Settings.selfContactNeighbourSkip = 3;
+            // The dense Blender surface is independent of FEM resolution. The
+            // 12-row material strip below is the scaled Python physics reference.
+            controller.Settings.ApplyPythonDynamicsProfile();
             controller.Settings.conjugateGradientIterations = 32;
             controller.SetDebugGrowthInputEnabled(false);
             controller.SetSandPlaneY(sandHeight);
@@ -245,7 +216,7 @@ namespace SoftBodySnake.Editor
             // Initialise and render the exact rest state in the saved scene. Play mode will
             // take over on the next frame; no gameplay state or growth is baked in here.
             Vector2 target = new Vector2(initialPosition.x + 4f, initialPosition.z);
-            controller.Simulate(1f / 60f, target, false);
+            controller.Simulate(RuntimePerformancePolicy.FemTimestep, target, false);
             artSkin.UpdateSkinNow();
             foreach (FemSnakeCausticSkin caustic in root.GetComponentsInChildren<FemSnakeCausticSkin>(true))
                 caustic.UpdateCausticsNow();

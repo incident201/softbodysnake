@@ -63,6 +63,7 @@ namespace SoftBodySnake.Gameplay
         public Mesh RuntimeShellMesh => shellMesh;
         public bool SourceHeadAtMaxX => sourceHeadAtMaxX;
         public float SourceHeadX => sourceHeadX;
+        public double LastInputToSkinMilliseconds { get; private set; }
 
         private void Awake()
         {
@@ -116,6 +117,12 @@ namespace SoftBodySnake.Gameplay
             DeformBody();
             UpdateAnchoredParts();
             lastSkinRevision = controller.Body.SimulationRevision;
+            if (Application.isPlaying && controller.LastSimulatedInputSampleTime > 0.0)
+            {
+                LastInputToSkinMilliseconds = Math.Max(
+                    0.0,
+                    (Time.realtimeSinceStartupAsDouble - controller.LastSimulatedInputSampleTime) * 1000.0);
+            }
         }
 
         private void UpdateRendererOrigins()

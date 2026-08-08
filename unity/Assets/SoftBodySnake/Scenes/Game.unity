@@ -2409,17 +2409,18 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::SoftBodySnake.Gameplay.FemSnakeController
   settings:
-    initialSections: 18
+    initialSections: 12
     maxSections: 96
-    segmentLength: 0.28
-    baseRadius: 0.32
+    segmentLength: 0.4
+    baseRadius: 0.4
+    tailTaperSections: 5
+    tailTipRadiusScale: 0.24
     physicsTimestep: 0.008333334
     enforceFixedTimestep: 1
-    density: 73.6
-    femStiffness: 3929
+    density: 32
+    femStiffness: 2200
     velocityDamping: 0.42
     longitudinalFiberStiffness: 0.72
-    transverseFiberStiffness: 0.15
     longitudinalConstraintIterations: 2
     projectiveIterations: 4
     conjugateGradientIterations: 32
@@ -2437,8 +2438,8 @@ MonoBehaviour:
     speedGrowthPerSection: 0.004
     maxSpeedGrowthScale: 1.35
     propulsionLoadCompensation: 1
-    propulsionMassCompensation: 2.6
-    steeringMassCompensation: 1.5
+    propulsionMassCompensation: 1
+    steeringMassCompensation: 1
     radiusGrowthPerFood: 0.02
     maximumRadiusScale: 1.5
     radiusGrowthRate: 1.8

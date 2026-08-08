@@ -27,8 +27,8 @@ namespace SoftBodySnake.Editor
             Require(body.IsFinite(), "Initial FEM state is not finite.");
             Require(body.ElasticEnergy() < 1e-4f,
                 $"Rigidly transformed rest state has elastic energy {body.ElasticEnergy():G9}.");
-            RequireRelative(body.TotalMass, settings.density * body.CurrentVolume, 2e-5f,
-                "Initial mass does not match density times volume.");
+            RequireRelative(body.TotalMass, settings.density * body.CurrentMaterialArea, 2e-5f,
+                "Initial mass does not match density times FEM material area.");
 
             Vector2 initialHead = body.HeadPosition;
             for (int frame = 0; frame < 180; frame++)
@@ -60,15 +60,15 @@ namespace SoftBodySnake.Editor
             {
                 body.Step(settings.physicsTimestep, body.HeadPosition, false);
                 Require(body.IsFinite(), $"Growth became non-finite at frame {frame}.");
-                RequireRelative(body.TotalMass, settings.density * body.CurrentVolume, 3e-5f,
-                    $"Mass/volume mismatch during growth at frame {frame}.");
+                RequireRelative(body.TotalMass, settings.density * body.CurrentMaterialArea, 3e-5f,
+                    $"Mass/area mismatch during growth at frame {frame}.");
             }
 
             float finalNewScale = body.SegmentLengthScales[body.SegmentLengthScales.Count - 1];
             Require(finalNewScale > 0.995f, "The new segment did not reach its full rest length.");
             Require(body.CurrentRadiusScale > 1f, "Eating did not thicken the body.");
-            RequireRelative(body.TotalMass, settings.density * body.CurrentVolume, 3e-5f,
-                "Final grown mass does not match density times volume.");
+            RequireRelative(body.TotalMass, settings.density * body.CurrentMaterialArea, 3e-5f,
+                "Final grown mass does not match density times FEM material area.");
             RequireMaximumStretch(body, settings, 1.10f);
         }
 
@@ -147,8 +147,6 @@ namespace SoftBodySnake.Editor
             Require(settings.substeps == 1, "Python parity requires one FEM substep per fixed tick.");
             Require(Mathf.Abs(settings.longitudinalFiberStiffness - 0.72f) < 1e-5f,
                 "Longitudinal flexibility drifted from the Python profile.");
-            Require(Mathf.Abs(settings.transverseFiberStiffness - 0.15f) < 1e-5f,
-                "Transverse flexibility drifted from the Python profile.");
             Require(settings.longitudinalConstraintIterations == 2,
                 "Longitudinal constraint iterations drifted from the Python profile.");
             Require(Mathf.Abs(settings.targetSpeed - 4f) < 1e-5f &&
@@ -258,33 +256,12 @@ namespace SoftBodySnake.Editor
 
         private static FemSnakeSettings TestSettings()
         {
-            return new FemSnakeSettings
-            {
-                initialSections = 18,
-                maxSections = 48,
-                segmentLength = 0.28f,
-                baseRadius = 0.32f,
-                density = 73.6f,
-                femStiffness = 3929f,
-                physicsTimestep = 1f / 120f,
-                projectiveIterations = 4,
-                conjugateGradientIterations = 30,
-                conjugateGradientTolerance = 8e-6f,
-                substeps = 1,
-                longitudinalConstraintIterations = 2,
-                longitudinalFiberStiffness = 0.72f,
-                transverseFiberStiffness = 0.15f,
-                selfContactIterations = 2,
-                targetSpeed = 4f,
-                driveGain = 28f,
-                maxPropulsionAcceleration = 65f,
-                maxSteeringAcceleration = 95f,
-                maxVelocity = 7.5f,
-                radiusGrowthPerFood = 0.02f,
-                maximumRadiusScale = 1.5f,
-                radiusGrowthRate = 1.8f,
-                longitudinalGrowthRate = 1.25f
-            };
+            var settings = new FemSnakeSettings { maxSections = 48 };
+            settings.ApplyPythonDynamicsProfile();
+            settings.conjugateGradientIterations = 30;
+            settings.conjugateGradientTolerance = 8e-6f;
+            settings.Validate();
+            return settings;
         }
 
         private static void RequireRelative(float actual, float expected, float tolerance, string message)

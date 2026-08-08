@@ -9,7 +9,7 @@ namespace SoftBodySnake.Gameplay
     /// </summary>
     public static class RuntimePerformancePolicy
     {
-        public const float FemTimestep = 1f / 60f;
+        public const float FemTimestep = 1f / 120f;
         public const int FrameRateLimit = 60;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -27,10 +27,9 @@ namespace SoftBodySnake.Gameplay
 
         private static void ApplyToLoadedScene()
         {
-            // A fixed 60 FPS presentation cap keeps rendering aligned with the
-            // simulation cadence. vSync must be disabled for targetFrameRate to
-            // control desktop frame pacing and for a VRR display to present each
-            // completed frame immediately inside its adaptive-sync range.
+            // Presentation is capped at 60 FPS while the accumulator normally
+            // advances two fixed 120 Hz simulation steps per rendered frame.
+            // vSync stays disabled so targetFrameRate controls desktop pacing.
             QualitySettings.vSyncCount = 0;
             Application.targetFrameRate = FrameRateLimit;
 

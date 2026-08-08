@@ -84,6 +84,7 @@ namespace SoftBodySnake.Physics
         private float[] masses;
         private float[] inverseMasses;
         private float[] segmentLengthScales;
+        private float[] sectionRadiusScales;
         private Element[] elements;
         private float[] elementWeights;
         private float[] systemDiagonal;
@@ -100,12 +101,6 @@ namespace SoftBodySnake.Physics
         private Vector2[] sectionCenters;
         private Vector2[] sectionTangents;
         private Vector2[] sectionVelocities;
-        private GpuProjectiveDynamicsSolver gpuProjectiveSolver;
-        private GpuProjectiveDynamicsSolver.ElementData[] gpuElements;
-        private bool gpuSolverUnavailable;
-        private bool gpuSolverLogged;
-        private bool gpuSubstepPending;
-        private float gpuPendingSubstep;
         private int simulationRevision;
         private double simulatedTime;
         private float lastPropulsionAcceleration;
@@ -155,7 +150,6 @@ namespace SoftBodySnake.Physics
             BuildTopology();
             ResizeScratchArrays();
             RefreshMassAndSystem(1f / 120f);
-            TryInitialiseGpuSolver();
             lastBoundaryContact.Clear(boundaryContactSequence);
         }
 
@@ -215,10 +209,8 @@ namespace SoftBodySnake.Physics
         public bool ArenaBoundsEnabled => arenaBoundsEnabled;
         public int SimulationRevision => simulationRevision;
         public double SimulatedTime => simulatedTime;
-        public string ProjectiveSolverBackend => gpuProjectiveSolver != null && !gpuSolverUnavailable
-            ? "GPU Compute Shader"
-            : "CPU C# fallback";
-        public bool UsesAsynchronousGpuPipeline => gpuProjectiveSolver != null && !gpuSolverUnavailable;
+        public string ProjectiveSolverBackend => "CPU C# synchronous";
+        public bool UsesAsynchronousGpuPipeline => false;
         public Vector2 ArenaMinimum => arenaMinimum;
         public Vector2 ArenaMaximum => arenaMaximum;
         public BoundaryContactReport LastBoundaryContact => lastBoundaryContact;
@@ -244,8 +236,35 @@ namespace SoftBodySnake.Physics
         {
             get
             {
-                float radius = settings.baseRadius * currentRadiusScale;
-                return Mathf.PI * radius * radius * CurrentRestLength;
+                float volume = 0f;
+                for (int segment = 0; segment < segmentLengthScales.Length; segment++)
+                {
+                    float firstRadius = settings.baseRadius * currentRadiusScale *
+                                        sectionRadiusScales[segment];
+                    float secondRadius = settings.baseRadius * currentRadiusScale *
+                                         sectionRadiusScales[segment + 1];
+                    float length = settings.segmentLength * segmentLengthScales[segment];
+                    volume += Mathf.PI * length / 3f *
+                              (firstRadius * firstRadius + firstRadius * secondRadius +
+                               secondRadius * secondRadius);
+                }
+                return volume;
+            }
+        }
+
+        /// <summary>Area of the scaled 2-D FEM rest material used by the Python mass model.</summary>
+        public float CurrentMaterialArea
+        {
+            get
+            {
+                float area = 0f;
+                for (int elementIndex = 0; elementIndex < elements.Length; elementIndex++)
+                {
+                    Element element = elements[elementIndex];
+                    area += element.baseWeight / settings.femStiffness *
+                            segmentLengthScales[element.segment];
+                }
+                return area;
             }
         }
 
@@ -340,7 +359,6 @@ namespace SoftBodySnake.Physics
         /// </summary>
         public bool Grow()
         {
-            ResetGpuPipeline();
             targetRadiusScale = Mathf.Min(
                 settings.maximumRadiusScale,
                 targetRadiusScale + settings.radiusGrowthPerFood);
@@ -365,7 +383,8 @@ namespace SoftBodySnake.Physics
             segmentLengthScales[segmentLengthScales.Length - 1] = initialLengthScale;
 
             Vector2 newCenter = tailCenter + direction * (settings.segmentLength * initialLengthScale);
-            float radius = settings.baseRadius * currentRadiusScale;
+            float radius = settings.baseRadius * currentRadiusScale *
+                           TailRadiusScale(sectionCount - 1, sectionCount);
             int newNode = (sectionCount - 1) * NodesPerSection;
             positions[newNode] = newCenter - across * radius;
             positions[newNode + 1] = newCenter;
@@ -394,7 +413,6 @@ namespace SoftBodySnake.Physics
         /// </summary>
         public void Reset(Vector2 origin, Vector2 initialDirection)
         {
-            ResetGpuPipeline();
             sectionCount = settings.initialSections;
             currentRadiusScale = 1f;
             targetRadiusScale = 1f;
@@ -503,30 +521,7 @@ namespace SoftBodySnake.Physics
 
         private bool StepSubstep(float dt, Vector2 target, bool drive)
         {
-            TryInitialiseGpuSolver();
-            bool canPipelineGpu = gpuProjectiveSolver != null && settings.substeps == 1;
-            if (canPipelineGpu && gpuSubstepPending)
-            {
-                GpuProjectiveDynamicsSolver.CompletionStatus status;
-                using (SoftBodySnake.Gameplay.SnakePerformanceMarkers.FemGpu.Auto())
-                    status = gpuProjectiveSolver.TryComplete(candidate);
-                if (status == GpuProjectiveDynamicsSolver.CompletionStatus.Pending)
-                    return false;
-                gpuSubstepPending = false;
-
-                if (status == GpuProjectiveDynamicsSolver.CompletionStatus.Failed)
-                {
-                    DisableGpuSolver();
-                    SolveProjectiveDynamicsOnCpu();
-                    canPipelineGpu = false;
-                }
-                FinaliseSolvedSubstep(gpuPendingSubstep);
-            }
-
             PrepareSubstepInputs(dt, target, drive);
-            if (canPipelineGpu && TryBeginProjectiveDynamicsOnGpu(dt))
-                return true;
-
             SolveProjectiveDynamicsOnCpu();
             FinaliseSolvedSubstep(dt);
             return true;
@@ -573,7 +568,6 @@ namespace SoftBodySnake.Physics
             }
 
             ResolveLongitudinalFibres(dt);
-            ResolveTransverseFibres();
             ResolveSelfContacts();
 
             if (!ArePositionsFinite())
@@ -599,92 +593,8 @@ namespace SoftBodySnake.Physics
             simulatedTime += dt;
         }
 
-        private void TryInitialiseGpuSolver()
-        {
-            if (gpuSolverUnavailable || gpuProjectiveSolver != null)
-                return;
-            if (!GpuProjectiveDynamicsSolver.TryCreate(out gpuProjectiveSolver))
-                gpuSolverUnavailable = true;
-        }
-
-        private bool TryBeginProjectiveDynamicsOnGpu(float dt)
-        {
-            TryInitialiseGpuSolver();
-            if (gpuProjectiveSolver == null)
-                return false;
-
-            if (gpuElements == null || gpuElements.Length != elements.Length)
-                gpuElements = new GpuProjectiveDynamicsSolver.ElementData[elements.Length];
-            for (int i = 0; i < elements.Length; i++)
-            {
-                Element element = elements[i];
-                gpuElements[i] = new GpuProjectiveDynamicsSolver.ElementData
-                {
-                    a = element.a,
-                    b = element.b,
-                    c = element.c,
-                    segment = element.segment,
-                    gradA = element.gradA,
-                    gradB = element.gradB,
-                    gradC = element.gradC,
-                    weight = elementWeights[i]
-                };
-            }
-
-            bool submitted;
-            using (SoftBodySnake.Gameplay.SnakePerformanceMarkers.FemGpu.Auto())
-            {
-                submitted = gpuProjectiveSolver.BeginSolve(
-                    predicted,
-                    masses,
-                    systemDiagonal,
-                    gpuElements,
-                    segmentLengthScales,
-                    settings.projectiveIterations,
-                    settings.conjugateGradientIterations,
-                    settings.conjugateGradientTolerance,
-                    inverseSubstepSquared,
-                    currentRadiusScale,
-                    candidate);
-            }
-            if (submitted)
-            {
-                gpuSubstepPending = true;
-                gpuPendingSubstep = dt;
-                if (!gpuSolverLogged)
-                {
-                    gpuSolverLogged = true;
-                    Debug.Log($"GPU_FEM_ACTIVE nodes={positions.Length} elements={elements.Length} " +
-                              $"pdIterations={settings.projectiveIterations} cgIterations={settings.conjugateGradientIterations}");
-                }
-                return true;
-            }
-
-            DisableGpuSolver();
-            return false;
-        }
-
-        private void DisableGpuSolver()
-        {
-            gpuProjectiveSolver?.Dispose();
-            gpuProjectiveSolver = null;
-            gpuSubstepPending = false;
-            gpuSolverUnavailable = true;
-        }
-
-        private void ResetGpuPipeline()
-        {
-            gpuProjectiveSolver?.Dispose();
-            gpuProjectiveSolver = null;
-            gpuSubstepPending = false;
-            gpuSolverUnavailable = false;
-        }
-
         public void Dispose()
         {
-            gpuProjectiveSolver?.Dispose();
-            gpuProjectiveSolver = null;
-            gpuSubstepPending = false;
         }
 
         private bool UpdateGrowth(float dt)
@@ -912,7 +822,7 @@ namespace SoftBodySnake.Physics
             float stiffness = settings.longitudinalFiberStiffness;
             for (int iteration = 0; iteration < settings.longitudinalConstraintIterations; iteration++)
             {
-                int firstParity = iteration & 1;
+                int firstParity = (iteration & 1) == 0 ? 0 : (sectionCount - 2) & 1;
                 for (int parityPass = 0; parityPass < 2; parityPass++)
                 {
                     int parity = (firstParity + parityPass) & 1;
@@ -929,52 +839,15 @@ namespace SoftBodySnake.Physics
 
                         float targetLength = settings.segmentLength * segmentLengthScales[segment];
                         float constraint = length - targetLength;
-                        float firstInverseMass = 1f / RowMass(firstNode);
-                        float secondInverseMass = 1f / RowMass(secondNode);
-                        float denominator = firstInverseMass + secondInverseMass;
-                        if (denominator <= 0f)
-                            continue;
-
-                        float lambda = -constraint / denominator * stiffness;
                         Vector2 normal = delta / length;
-                        Vector2 firstCorrection = firstInverseMass * lambda * normal;
-                        Vector2 secondCorrection = -secondInverseMass * lambda * normal;
+                        Vector2 firstCorrection = -0.5f * constraint * stiffness * normal;
+                        Vector2 secondCorrection = -firstCorrection;
                         for (int across = 0; across < NodesPerSection; across++)
                         {
                             positions[firstNode + across] += firstCorrection;
                             positions[secondNode + across] += secondCorrection;
                         }
                     }
-                }
-            }
-        }
-
-        private void ResolveTransverseFibres()
-        {
-            float stiffness = settings.transverseFiberStiffness;
-            float targetDiameter = 2f * settings.baseRadius * currentRadiusScale;
-            for (int iteration = 0; iteration < settings.longitudinalConstraintIterations; iteration++)
-            {
-                for (int section = 0; section < sectionCount; section++)
-                {
-                    int firstNode = section * NodesPerSection;
-                    int secondNode = firstNode + 2;
-                    Vector2 delta = positions[firstNode] - positions[secondNode];
-                    float length = delta.magnitude;
-                    if (length < 1e-7f)
-                        continue;
-
-                    float constraint = length - targetDiameter;
-                    float firstInverseMass = inverseMasses[firstNode];
-                    float secondInverseMass = inverseMasses[secondNode];
-                    float denominator = firstInverseMass + secondInverseMass;
-                    if (denominator <= 0f)
-                        continue;
-
-                    float lambda = -constraint / denominator * stiffness;
-                    Vector2 normal = delta / length;
-                    positions[firstNode] += firstInverseMass * lambda * normal;
-                    positions[secondNode] -= secondInverseMass * lambda * normal;
                 }
             }
         }
@@ -1177,19 +1050,15 @@ namespace SoftBodySnake.Physics
         {
             inverseSubstepSquared = 1f / (dt * dt);
             Array.Clear(masses, 0, masses.Length);
-            float radius = settings.baseRadius * currentRadiusScale;
-            float crossSectionArea = Mathf.PI * radius * radius;
-            const float outerWeight = 0.25f;
-            const float middleWeight = 0.50f;
-
-            for (int segment = 0; segment < segmentLengthScales.Length; segment++)
+            for (int elementIndex = 0; elementIndex < elements.Length; elementIndex++)
             {
-                float segmentMass = settings.density * crossSectionArea * settings.segmentLength *
-                                    segmentLengthScales[segment];
-                int firstNode = segment * NodesPerSection;
-                int secondNode = firstNode + NodesPerSection;
-                AddRowMass(firstNode, segmentMass * 0.5f, outerWeight, middleWeight);
-                AddRowMass(secondNode, segmentMass * 0.5f, outerWeight, middleWeight);
+                Element element = elements[elementIndex];
+                float restArea = element.baseWeight / settings.femStiffness *
+                                 segmentLengthScales[element.segment];
+                float lumpedMass = settings.density * restArea / 3f;
+                masses[element.a] += lumpedMass;
+                masses[element.b] += lumpedMass;
+                masses[element.c] += lumpedMass;
             }
 
             for (int i = 0; i < masses.Length; i++)
@@ -1212,13 +1081,6 @@ namespace SoftBodySnake.Physics
             }
             systemTimestep = dt;
             massSystemDirty = false;
-        }
-
-        private void AddRowMass(int firstNode, float rowMass, float outerWeight, float middleWeight)
-        {
-            masses[firstNode] += rowMass * outerWeight;
-            masses[firstNode + 1] += rowMass * middleWeight;
-            masses[firstNode + 2] += rowMass * outerWeight;
         }
 
         private void BuildTopology()
@@ -1278,15 +1140,30 @@ namespace SoftBodySnake.Physics
         private Vector2[] MakeRestPositions(int sections)
         {
             var result = new Vector2[sections * NodesPerSection];
+            sectionRadiusScales = new float[sections];
             for (int section = 0; section < sections; section++)
             {
                 float longitudinal = -section * settings.segmentLength;
+                float radiusScale = TailRadiusScale(section, sections);
+                sectionRadiusScales[section] = radiusScale;
+                float radius = settings.baseRadius * radiusScale;
                 int node = section * NodesPerSection;
-                result[node] = new Vector2(longitudinal, -settings.baseRadius);
+                result[node] = new Vector2(longitudinal, -radius);
                 result[node + 1] = new Vector2(longitudinal, 0f);
-                result[node + 2] = new Vector2(longitudinal, settings.baseRadius);
+                result[node + 2] = new Vector2(longitudinal, radius);
             }
             return result;
+        }
+
+        private float TailRadiusScale(int section, int sections)
+        {
+            int taperCount = Mathf.Min(sections, Mathf.Max(2, settings.tailTaperSections));
+            int taperStart = sections - taperCount;
+            if (section < taperStart)
+                return 1f;
+            float parameter = (section - taperStart) / Mathf.Max(1f, taperCount - 1f);
+            float smooth = parameter * parameter * (3f - 2f * parameter);
+            return 1f - (1f - settings.tailTipRadiusScale) * smooth;
         }
 
         private void ResizeScratchArrays()

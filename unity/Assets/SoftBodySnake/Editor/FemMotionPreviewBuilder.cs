@@ -71,7 +71,7 @@ namespace SoftBodySnake.Editor
 
             // Force construction in edit mode and settle the exact rest state.
             Vector2 initialTarget = new Vector2(initialPosition.x + 4f, initialPosition.z);
-            controller.Simulate(1f / 60f, initialTarget, false);
+            controller.Simulate(RuntimePerformancePolicy.FemTimestep, initialTarget, false);
             artSkin.UpdateSkinNow();
             causticSkin.UpdateCausticsNow();
 
@@ -96,7 +96,8 @@ namespace SoftBodySnake.Editor
                 float angle = Mathf.Lerp(-5f, 275f, turnProgress) * Mathf.Deg2Rad;
                 Vector2 target = controller.Body.HeadPosition +
                                  new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * 4.2f;
-                controller.Simulate(1f / 60f, target, true);
+                controller.Simulate(RuntimePerformancePolicy.FemTimestep, target, true);
+                controller.Simulate(RuntimePerformancePolicy.FemTimestep, target, true);
                 artSkin.UpdateSkinNow();
                 causticSkin.UpdateCausticsNow();
 
