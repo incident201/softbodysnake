@@ -147,12 +147,12 @@ namespace SoftBodySnake.Editor
                     minimumBodyCoverage,
                     trail.ContactCoverageForEditorValidation(
                         controller.Body.GetSectionCenter(section),
-                        controller.Body.GetSectionRadius(section)));
+                        controller.Body.GetVisualSectionRadius(section)));
             }
             int tailSection = controller.Body.SectionCount - 1;
             float tailCoverage = trail.ContactCoverageForEditorValidation(
                 controller.Body.GetSectionCenter(tailSection),
-                controller.Body.GetSectionRadius(tailSection));
+                controller.Body.GetVisualSectionRadius(tailSection));
             Require(minimumBodyCoverage >= 0.42f,
                 "One or more drifting body sections are not recorded in the sand: " + minimumBodyCoverage);
             Require(tailCoverage >= 0.42f,

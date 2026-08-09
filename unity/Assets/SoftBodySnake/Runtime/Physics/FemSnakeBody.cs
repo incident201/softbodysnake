@@ -309,6 +309,24 @@ namespace SoftBodySnake.Physics
             return 0.5f * Vector2.Distance(positions[node], positions[node + 2]);
         }
 
+        /// <summary>
+        /// Radius supplied to render systems. The approved Blender mesh already
+        /// contains its authored head/tail silhouette, so remove the FEM rest
+        /// taper here to avoid applying that taper a second time to the skin.
+        /// Dynamic width strain and biological growth remain visible.
+        /// </summary>
+        public float GetVisualSectionRadius(int section)
+        {
+            if ((uint)section >= (uint)sectionCount)
+                throw new ArgumentOutOfRangeException(nameof(section));
+            return GetSectionRadius(section) / Mathf.Max(1e-5f, sectionRadiusScales[section]);
+        }
+
+        public float GetSectionCollisionRadius(int section)
+        {
+            return GetSectionRadius(section) * settings.collisionRadiusFactor;
+        }
+
         public void CopySectionCenters(Vector2[] destination)
         {
             if (destination == null || destination.Length < sectionCount)
@@ -317,12 +335,12 @@ namespace SoftBodySnake.Physics
             Array.Copy(sectionCenters, destination, sectionCount);
         }
 
-        public void CopySectionRadii(float[] destination)
+        public void CopyVisualSectionRadii(float[] destination)
         {
             if (destination == null || destination.Length < sectionCount)
                 throw new ArgumentException("Destination is smaller than the section count.", nameof(destination));
             for (int section = 0; section < sectionCount; section++)
-                destination[section] = GetSectionRadius(section);
+                destination[section] = GetVisualSectionRadius(section);
         }
 
         /// <summary>
@@ -335,9 +353,8 @@ namespace SoftBodySnake.Physics
         }
 
         /// <summary>
-        /// Attempts to submit a simulation step. The asynchronous GPU backend
-        /// returns false while its previous result is still in flight, allowing
-        /// the caller to retain and accumulate that elapsed time.
+        /// Advances one synchronous CPU simulation step and reports whether it
+        /// was accepted. Kept as a bool-returning API for editor diagnostics.
         /// </summary>
         public bool TryStep(float frameDt, Vector2 target, bool drive = true)
         {
@@ -857,8 +874,6 @@ namespace SoftBodySnake.Physics
             if (settings.selfContactIterations <= 0)
                 return;
 
-            float radius = settings.baseRadius * currentRadiusScale * settings.collisionRadiusFactor;
-            float diameter = 2f * radius;
             for (int iteration = 0; iteration < settings.selfContactIterations; iteration++)
             {
                 UpdateSectionFrames();
@@ -872,12 +887,16 @@ namespace SoftBodySnake.Physics
                     {
                         Vector2 delta = sectionCenters[first] - sectionCenters[second];
                         float distance = delta.magnitude;
-                        if (distance >= diameter)
+                        float firstPhysicalRadius = GetSectionRadius(first);
+                        float secondPhysicalRadius = GetSectionRadius(second);
+                        float contactDistance = GetSectionCollisionRadius(first) +
+                                                GetSectionCollisionRadius(second);
+                        if (distance >= contactDistance)
                             continue;
                         Vector2 normal = distance > 1e-7f
                             ? delta / distance
                             : Normalise(Perpendicular(lastDirection), Vector2.up);
-                        float penetration = diameter - distance;
+                        float penetration = contactDistance - distance;
                         int firstNode = first * NodesPerSection;
                         int secondNode = second * NodesPerSection;
 
@@ -892,7 +911,7 @@ namespace SoftBodySnake.Physics
                             bool direct =
                                 Vector2.Dot(sectionTangents[0], towardRemote) >= settings.defeatDirectCosine &&
                                 Vector2.Dot(travel, towardRemote) >= settings.defeatDirectCosine &&
-                                distance <= 2f * settings.baseRadius * currentRadiusScale *
+                                distance <= (firstPhysicalRadius + secondPhysicalRadius) *
                                     settings.defeatBodyDistanceFactor;
                             lastBoundaryContact.HeadSelfContact = true;
                             lastBoundaryContact.HeadSelfDirection = towardRemote;
@@ -937,17 +956,18 @@ namespace SoftBodySnake.Physics
             if (!arenaBoundsEnabled)
                 return;
 
-            float radius = settings.baseRadius * currentRadiusScale;
-            float margin = Mathf.Max(arenaBodyMargin, radius * settings.collisionRadiusFactor);
-            float minX = arenaMinimum.x + margin;
-            float maxX = arenaMaximum.x - margin;
-            float minY = arenaMinimum.y + margin;
-            float maxY = arenaMaximum.y - margin;
-            if (maxX < minX || maxY < minY)
-                return;
-
             for (int section = 0; section < sectionCount; section++)
             {
+                float margin = Mathf.Max(
+                    arenaBodyMargin,
+                    GetSectionCollisionRadius(section));
+                float minX = arenaMinimum.x + margin;
+                float maxX = arenaMaximum.x - margin;
+                float minY = arenaMinimum.y + margin;
+                float maxY = arenaMaximum.y - margin;
+                if (maxX < minX || maxY < minY)
+                    continue;
+
                 int node = section * NodesPerSection;
                 Vector2 centre = RowCentre(positions, node);
                 Vector2 rowVelocity = RowCentre(velocities, node);

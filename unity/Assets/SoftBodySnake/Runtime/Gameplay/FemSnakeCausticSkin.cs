@@ -83,16 +83,16 @@ namespace SoftBodySnake.Gameplay
             Vector2 tailDirection = Normalise(tail - beforeTail, headToTail);
 
             float sandY = controller.SandPlaneY + sandClearance;
-            path[0] = ToLocal(head - headToTail * body.GetSectionRadius(0), sandY);
-            radii[0] = body.GetSectionRadius(0);
+            path[0] = ToLocal(head - headToTail * body.GetVisualSectionRadius(0), sandY);
+            radii[0] = body.GetVisualSectionRadius(0);
             for (int section = 0; section < sectionCount; section++)
             {
                 path[section + 1] = ToLocal(body.GetSectionCenter(section), sandY);
-                radii[section + 1] = body.GetSectionRadius(section);
+                radii[section + 1] = body.GetVisualSectionRadius(section);
             }
             path[sampleCount - 1] = ToLocal(
-                tail + tailDirection * body.GetSectionRadius(sectionCount - 1), sandY);
-            radii[sampleCount - 1] = body.GetSectionRadius(sectionCount - 1);
+                tail + tailDirection * body.GetVisualSectionRadius(sectionCount - 1), sandY);
+            radii[sampleCount - 1] = body.GetVisualSectionRadius(sectionCount - 1);
 
             for (int sample = 0; sample < sampleCount; sample++)
             {

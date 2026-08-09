@@ -212,7 +212,7 @@ namespace SoftBodySnake.Gameplay
                 for (int section = body.SectionCount - 1; section >= 0; section--)
                 {
                     Vector2 point = body.GetSectionCenter(section);
-                    float radius = body.GetSectionRadius(section);
+                    float radius = body.GetVisualSectionRadius(section);
                     TryStampWorld(point, radius, section == body.SectionCount - 1);
                     previousSectionPositions[section] = point;
                     previousSectionRadii[section] = radius;
@@ -228,7 +228,7 @@ namespace SoftBodySnake.Gameplay
             for (int section = 0; section < body.SectionCount; section++)
             {
                 Vector2 current = body.GetSectionCenter(section);
-                float radius = body.GetSectionRadius(section);
+                float radius = body.GetVisualSectionRadius(section);
                 Vector2 previous = previousSectionPositions[section];
                 float previousRadius = previousSectionRadii[section];
                 float distance = Vector2.Distance(previous, current);
@@ -268,7 +268,7 @@ namespace SoftBodySnake.Gameplay
                     for (int section = copyCount; section < sectionCount; section++)
                     {
                         positions[section] = controller.Body.GetSectionCenter(section);
-                        radii[section] = controller.Body.GetSectionRadius(section);
+                        radii[section] = controller.Body.GetVisualSectionRadius(section);
                         TryStampWorld(positions[section], radii[section], false);
                     }
                 }

@@ -338,7 +338,7 @@ namespace SoftBodySnake.Gameplay
             }
 
             body.CopySectionCenters(sectionCenters);
-            body.CopySectionRadii(sectionRadii);
+            body.CopyVisualSectionRadii(sectionRadii);
             Vector2 headToTail = Normalise(sectionCenters[1] - sectionCenters[0], Vector2.left);
             Vector2 tailDirection = Normalise(
                 sectionCenters[sections - 1] - sectionCenters[sections - 2],

@@ -11,6 +11,7 @@ namespace SoftBodySnake.Editor
         public static void RunBatch()
         {
             ValidateRigidRestStateAndMass();
+            ValidatePhysicalAndVisualTailRadii();
             ValidateGrowthMassAndLength();
             ValidateDrivenTurnStability();
             ValidateArenaContactsAndReset();
@@ -18,6 +19,31 @@ namespace SoftBodySnake.Editor
             ValidatePythonFeelEnvelope();
             ValidateNoReversePropulsion();
             Debug.Log("SOFTBODY_SNAKE_FEM_VALIDATION_COMPLETE");
+        }
+
+        private static void ValidatePhysicalAndVisualTailRadii()
+        {
+            FemSnakeSettings settings = TestSettings();
+            var body = new FemSnakeBody(settings, Vector2.zero, Vector2.right);
+            int tail = body.SectionCount - 1;
+            float headPhysical = body.GetSectionRadius(0);
+            float tailPhysical = body.GetSectionRadius(tail);
+            float headVisual = body.GetVisualSectionRadius(0);
+            float tailVisual = body.GetVisualSectionRadius(tail);
+
+            RequireRelative(
+                tailPhysical / headPhysical,
+                settings.tailTipRadiusScale,
+                1e-5f,
+                "Physical tail taper drifted from the Python FEM profile.");
+            RequireRelative(
+                tailVisual,
+                headVisual,
+                1e-5f,
+                "Render control radii apply the physical tail taper twice.");
+            Require(
+                body.GetSectionCollisionRadius(tail) < body.GetSectionCollisionRadius(0) * 0.30f,
+                "Tail collision radius still uses the full untapered body radius.");
         }
 
         private static void ValidateRigidRestStateAndMass()
