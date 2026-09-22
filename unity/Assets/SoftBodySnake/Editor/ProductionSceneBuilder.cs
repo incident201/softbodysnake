@@ -6,15 +6,16 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.HighDefinition;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
 namespace SoftBodySnake.Editor
 {
     /// <summary>
-    /// Creates the production-facing playable scene from the approved lookdev
-    /// scene. The lookdev scene remains immutable; this copy receives the FEM
-    /// runtime skin, gameplay session, apple spawning, HUD, bounds and trail.
+    /// Creates the production-facing playable scene. The retired lookdev scene
+    /// still supplies the authored environment, but production snake materials
+    /// are owned independently by SnakeProductionMaterialBuilder.
     /// </summary>
     public static class ProductionSceneBuilder
     {
@@ -23,6 +24,8 @@ namespace SoftBodySnake.Editor
         private const string LookDevScene = Root + "/Scenes/VisualSliceLookDev.unity";
         private const string GameScene = Root + "/Scenes/Game.unity";
         private const string RuntimeTemplate = Root + "/Models/SnakeRuntimeTemplate.fbx";
+        private const string ProductionVolume =
+            "Assets/SoftBodySnake/Materials/Production/ProductionGameVolume.asset";
 
         private const float FieldWidth = 32f;
         private const float FieldDepth = 18f;
@@ -32,14 +35,14 @@ namespace SoftBodySnake.Editor
         [MenuItem("Soft Body Snake/Build Production Game Scene")]
         public static void BuildProductionScene()
         {
+            SnakeProductionMaterialBuilder.EnsureProductionAssets(true);
             VisualSliceBuilder.EnsureRuntimeSandAssets();
             RequireAsset(LookDevScene, "Build HDRP LookDev first (Soft Body Snake/Build HDRP LookDev).");
             RequireAsset(RuntimeTemplate, "The approved Blender runtime template is missing.");
             RequireAsset(VisualSliceBuilder.RuntimeSandMaterialPath, "The clean runtime sand material is missing.");
             RequireAsset(VisualSliceBuilder.RuntimeSandMeshPath, "The clean runtime sand mesh is missing.");
-            RequireAsset(Generated + "/SnakeRuntimeBodyMaterial.mat", "The generated runtime snake material is missing.");
-            RequireAsset(Generated + "/SnakeShellMaterial.mat", "The generated snake shell material is missing.");
-            RequireAsset(Generated + "/SnakeCausticMaterial.mat", "The generated snake caustic material is missing.");
+            RequireAsset(SnakeProductionMaterialBuilder.CoreMaterialPath,
+                "The production SnakeGelCore material is missing.");
 
             // Copying the diagnostic scene keeps VisualSliceLookDev immutable while making
             // the production scene reproducible from the same authored lighting/materials.
@@ -54,6 +57,8 @@ namespace SoftBodySnake.Editor
             Scene scene = EditorSceneManager.OpenScene(GameScene, OpenSceneMode.Single);
             DisableStaticSnakeObjects();
             ConfigureRuntimeSandSurface();
+            ConfigureProductionLighting();
+            ConfigureProductionVolume();
 
             Camera camera = GameObject.Find("LookDev Camera")?.GetComponent<Camera>();
             if (camera == null)
@@ -64,6 +69,7 @@ namespace SoftBodySnake.Editor
             // orthographic size of 9 keeps the complete sand board and border
             // in frame instead of cropping its top/bottom edge.
             camera.orthographicSize = 9f;
+            ConfigureRayTracingCamera(camera);
 
             FemSnakeController controller = CreateRuntimeSnake(camera);
             GameObject apple = GameObject.Find("Apple - approved downloaded Blender mesh");
@@ -133,7 +139,161 @@ namespace SoftBodySnake.Editor
 
             filter.sharedMesh = mesh;
             renderer.sharedMaterial = material;
+            // SnakeTrailField instantiates this mesh and continuously deforms its
+            // vertices. Keeping it Static leaves the original flat sand in the
+            // RTAS above the depressed raster surface, so every trail pixel
+            // falsely self-shadows as an opaque brown band.
+            renderer.rayTracingMode =
+                UnityEngine.Experimental.Rendering.RayTracingMode.DynamicGeometry;
             collider.sharedMesh = mesh;
+            // Runtime sand is a separate material from VisualSlice sand. This
+            // tint is calibrated against the actual Release player, whose old
+            // output was RGB ~234/195/133 versus ~200/142/69 in the target.
+            material.SetColor("_BaseColor", new Color(0.78f, 0.80f, 0.86f, 1f));
+            HDMaterial.ValidateMaterial(material);
+            EditorUtility.SetDirty(material);
+        }
+
+        private static void ConfigureProductionLighting()
+        {
+            Light key = GameObject.Find("Warm Sun - soft shadows")?.GetComponent<Light>();
+            Light fill = GameObject.Find("Sky Fill - no shadow")?.GetComponent<Light>();
+            Light rim = GameObject.Find("Snake transmission rim - snake layer only")?.GetComponent<Light>();
+            if (key == null || fill == null || rim == null)
+                throw new InvalidOperationException("The copied production lighting rig is incomplete.");
+
+            // The inherited diagnostic rig used a fill at 69% of the key plus a
+            // 42% rim. That ratio erases nearly all form in the gameplay camera.
+            key.transform.rotation = Quaternion.Euler(42f, 138f, 0f);
+            key.intensity = 62000f;
+            key.shadowStrength = 1f;
+            HDAdditionalLightData keyHd = key.GetComponent<HDAdditionalLightData>();
+            if (keyHd != null)
+            {
+                keyHd.angularDiameter = 7.0f;
+                keyHd.includeForRayTracing = true;
+                keyHd.useScreenSpaceShadows = true;
+                keyHd.useRayTracedShadows = true;
+                keyHd.colorShadow = true;
+                keyHd.numRayTracingSamples = 4;
+                // A temporal shadow filter cannot correctly reproject a shadow
+                // cast by the CPU-deformed FEM mesh onto static sand. It uses
+                // the sand velocity and leaves old shadows behind as a trail.
+                keyHd.filterTracedShadow = false;
+                keyHd.filterSizeTraced = 0;
+            }
+
+            fill.transform.rotation = Quaternion.Euler(30f, -42f, 0f);
+            fill.intensity = 18000f;
+            HDAdditionalLightData fillHd = fill.GetComponent<HDAdditionalLightData>();
+            if (fillHd != null)
+            {
+                fillHd.includeForRayTracing = true;
+                fillHd.useRayTracedShadows = false;
+            }
+
+            rim.transform.rotation = Quaternion.Euler(24f, -58f, 0f);
+            rim.intensity = 9000f;
+            rim.color = new Color(0.82f, 1f, 0.62f);
+            HDAdditionalLightData rimHd = rim.GetComponent<HDAdditionalLightData>();
+            if (rimHd != null)
+            {
+                rimHd.includeForRayTracing = true;
+                rimHd.useRayTracedShadows = false;
+            }
+        }
+
+        private static void ConfigureProductionVolume()
+        {
+            Volume volume = GameObject.Find("Global LookDev Volume")?.GetComponent<Volume>();
+            if (volume == null || volume.sharedProfile == null)
+                throw new InvalidOperationException("The copied production Volume is missing.");
+
+            // Do not mutate LookDevVolume.asset: VisualSlice is an immutable
+            // diagnostic dependency. Game owns a separate color pipeline.
+            if (AssetDatabase.LoadAssetAtPath<VolumeProfile>(ProductionVolume) == null)
+            {
+                if (!AssetDatabase.CopyAsset(
+                        AssetDatabase.GetAssetPath(volume.sharedProfile),
+                        ProductionVolume))
+                    throw new InvalidOperationException("Could not create the production Volume profile.");
+                AssetDatabase.ImportAsset(ProductionVolume, ImportAssetOptions.ForceSynchronousImport);
+            }
+
+            VolumeProfile profile = AssetDatabase.LoadAssetAtPath<VolumeProfile>(ProductionVolume);
+            if (profile == null)
+                throw new InvalidOperationException("Production Volume profile could not be loaded.");
+
+            if (profile.TryGet(out Exposure exposure))
+            {
+                exposure.mode.Override(ExposureMode.Fixed);
+                exposure.fixedExposure.Override(12.20f);
+                exposure.compensation.Override(0f);
+                EditorUtility.SetDirty(exposure);
+            }
+            if (profile.TryGet(out ColorAdjustments color))
+            {
+                color.postExposure.Override(0f);
+                color.contrast.Override(6f);
+                color.saturation.Override(0f);
+                color.colorFilter.Override(Color.white);
+                EditorUtility.SetDirty(color);
+            }
+            if (profile.TryGet(out WhiteBalance whiteBalance))
+            {
+                whiteBalance.temperature.Override(2f);
+                whiteBalance.tint.Override(0f);
+                EditorUtility.SetDirty(whiteBalance);
+            }
+
+            RecursiveRendering recursive = profile.TryGet(out RecursiveRendering existingRecursive)
+                ? existingRecursive
+                : profile.Add<RecursiveRendering>(true);
+            // Recursive Rendering replaces the ordinary Lit surface with an
+            // independent pass; HDRP cannot apply its ray-traced shadows to the
+            // same object. Keep the component disabled and use Forward Lit
+            // refraction plus the shared RTAS for physically coherent shadows.
+            recursive.enable.Override(false);
+            recursive.layerMask.Override(-1);
+            recursive.maxDepth.Override(4);
+            recursive.rayLength.Override(40f);
+            recursive.minSmoothness.Override(0.80f);
+            recursive.ambientProbeDimmer.Override(0.65f);
+            EditorUtility.SetDirty(recursive);
+
+            RayTracingSettings raySettings = profile.TryGet(out RayTracingSettings existingRaySettings)
+                ? existingRaySettings
+                : profile.Add<RayTracingSettings>(true);
+            raySettings.rayBias.Override(0.001f);
+            raySettings.extendShadowCulling.Override(true);
+            raySettings.extendCameraCulling.Override(true);
+            raySettings.directionalShadowRayLength.Override(40f);
+            raySettings.buildMode.Override(RTASBuildMode.Automatic);
+            raySettings.cullingMode.Override(RTASCullingMode.ExtendedFrustum);
+            EditorUtility.SetDirty(raySettings);
+
+            volume.sharedProfile = profile;
+            EditorUtility.SetDirty(profile);
+            EditorUtility.SetDirty(volume);
+        }
+
+        private static void ConfigureRayTracingCamera(Camera camera)
+        {
+            HDAdditionalCameraData hdCamera = camera.GetComponent<HDAdditionalCameraData>();
+            if (hdCamera == null)
+                hdCamera = camera.gameObject.AddComponent<HDAdditionalCameraData>();
+
+            hdCamera.customRenderingSettings = true;
+            hdCamera.renderingPathCustomFrameSettings.SetEnabled(FrameSettingsField.RayTracing, true);
+            hdCamera.renderingPathCustomFrameSettings.SetEnabled(FrameSettingsField.ScreenSpaceShadows, true);
+            // HDRP gates Lit IOR, absorption and transmittance behind Refraction.
+            hdCamera.renderingPathCustomFrameSettings.SetEnabled(FrameSettingsField.Refraction, true);
+            FrameSettingsOverrideMask mask = hdCamera.renderingPathCustomFrameSettingsOverrideMask;
+            mask.mask[(uint)FrameSettingsField.RayTracing] = true;
+            mask.mask[(uint)FrameSettingsField.ScreenSpaceShadows] = true;
+            mask.mask[(uint)FrameSettingsField.Refraction] = true;
+            hdCamera.renderingPathCustomFrameSettingsOverrideMask = mask;
+            EditorUtility.SetDirty(hdCamera);
         }
 
         private static string ReadExistingSceneMeta()
@@ -191,19 +351,24 @@ namespace SoftBodySnake.Editor
             controller.SetSandPlaneY(sandHeight);
             controller.SetInputCamera(camera);
 
-            Material bodyMaterial = LoadRequiredMaterial("SnakeRuntimeBodyMaterial.mat");
-            Material shellMaterial = LoadRequiredMaterial("SnakeShellMaterial.mat");
-            Material causticMaterial = LoadRequiredMaterial("SnakeCausticMaterial.mat");
+            Material coreMaterial = LoadRequiredMaterialAtPath(
+                SnakeProductionMaterialBuilder.CoreMaterialPath,
+                "production SnakeGelCore");
             Material eyeMaterial = AssetDatabase.LoadAssetAtPath<Material>(Generated + "/EyeMaterial.mat");
             Material pupilMaterial = AssetDatabase.LoadAssetAtPath<Material>(Generated + "/PupilMaterial.mat");
 
             MeshFilter bodyFilter = FindBodyFilter(root);
-            ConfigureRenderer(bodyFilter.GetComponent<MeshRenderer>(), bodyMaterial, true);
-            MeshFilter shellFilter = CreateApprovedArtShell(bodyFilter, shellMaterial);
+            // DXR colored shadows use the refractive material's transmittance,
+            // so the deforming gel can cast a green, thickness-dependent shadow
+            // without the old projected decal approximation.
+            ConfigureRenderer(bodyFilter.GetComponent<MeshRenderer>(), coreMaterial, true);
             Transform[] faceParts = ConfigureApprovedFace(root, eyeMaterial, pupilMaterial);
 
             FemSnakeArtSkin artSkin = root.AddComponent<FemSnakeArtSkin>();
-            artSkin.Configure(controller, bodyFilter, shellFilter, faceParts);
+            // One continuous surface owns colour, optical depth, refraction,
+            // wet specular and the RT shadow. A second coincident shell made a
+            // clearly visible glass tube boundary and is intentionally absent.
+            artSkin.Configure(controller, bodyFilter, null, faceParts, camera);
             if (!artSkin.ValidateSourceDirection())
             {
                 throw new InvalidOperationException(
@@ -211,15 +376,11 @@ namespace SoftBodySnake.Editor
                     "Face anchors must map to source u~0 (physical head/section 0), " +
                     "with the source tail endpoint mapping to u=1.");
             }
-            CreateDynamicCaustics(root, controller, causticMaterial);
-
             // Initialise and render the exact rest state in the saved scene. Play mode will
             // take over on the next frame; no gameplay state or growth is baked in here.
             Vector2 target = new Vector2(initialPosition.x + 4f, initialPosition.z);
             controller.Simulate(RuntimePerformancePolicy.FemTimestep, target, false);
             artSkin.UpdateSkinNow();
-            foreach (FemSnakeCausticSkin caustic in root.GetComponentsInChildren<FemSnakeCausticSkin>(true))
-                caustic.UpdateCausticsNow();
             return controller;
         }
 
@@ -232,6 +393,14 @@ namespace SoftBodySnake.Editor
             return material;
         }
 
+        private static Material LoadRequiredMaterialAtPath(string path, string description)
+        {
+            Material material = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (material == null)
+                throw new InvalidOperationException("Missing " + description + " material: " + path);
+            return material;
+        }
+
         private static MeshFilter FindBodyFilter(GameObject root)
         {
             foreach (MeshFilter filter in root.GetComponentsInChildren<MeshFilter>(true))
@@ -240,38 +409,6 @@ namespace SoftBodySnake.Editor
                     return filter;
             }
             throw new InvalidOperationException("Snake_Runtime_Body was not found in the Blender template.");
-        }
-
-        private static MeshFilter CreateApprovedArtShell(MeshFilter bodyFilter, Material material)
-        {
-            GameObject shell = new GameObject("Runtime approved Blender transparent gel shell");
-            shell.transform.SetParent(bodyFilter.transform.parent, false);
-            shell.transform.localPosition = bodyFilter.transform.localPosition;
-            shell.transform.localRotation = bodyFilter.transform.localRotation;
-            shell.transform.localScale = bodyFilter.transform.localScale;
-            MeshFilter filter = shell.AddComponent<MeshFilter>();
-            filter.sharedMesh = bodyFilter.sharedMesh;
-            MeshRenderer renderer = shell.AddComponent<MeshRenderer>();
-            ConfigureRenderer(renderer, material, false);
-            return filter;
-        }
-
-        private static void CreateDynamicCaustics(
-            GameObject snakeRoot,
-            FemSnakeController controller,
-            Material material)
-        {
-            GameObject caustic = new GameObject("Runtime FEM projected caustics");
-            caustic.transform.SetParent(snakeRoot.transform, false);
-            MeshFilter filter = caustic.AddComponent<MeshFilter>();
-            MeshRenderer renderer = caustic.AddComponent<MeshRenderer>();
-            renderer.sharedMaterial = material;
-            renderer.shadowCastingMode = ShadowCastingMode.Off;
-            renderer.receiveShadows = false;
-            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
-            renderer.renderingLayerMask = 1u;
-            FemSnakeCausticSkin skin = caustic.AddComponent<FemSnakeCausticSkin>();
-            skin.Configure(controller, filter);
         }
 
         private static Transform[] ConfigureApprovedFace(
@@ -309,6 +446,7 @@ namespace SoftBodySnake.Editor
             renderer.receiveShadows = true;
             renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
             renderer.renderingLayerMask = 2u;
+            renderer.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.DynamicGeometry;
         }
 
         private static void ConfigureObjectMotionVectors(GameObject root)

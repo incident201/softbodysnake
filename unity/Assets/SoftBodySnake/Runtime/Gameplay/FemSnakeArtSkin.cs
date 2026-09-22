@@ -16,6 +16,7 @@ namespace SoftBodySnake.Gameplay
     public sealed class FemSnakeArtSkin : MonoBehaviour
     {
         [SerializeField] private FemSnakeController controller;
+        [SerializeField] private Camera shadingCamera;
         [SerializeField] private Mesh sourceMesh;
         [SerializeField] private MeshFilter coreFilter;
         [SerializeField] private MeshFilter shellFilter;
@@ -27,17 +28,19 @@ namespace SoftBodySnake.Gameplay
         [Range(0.02f, 0.25f)] [SerializeField] private float fixedHeadZone = 0.10f;
         [Range(0.02f, 0.25f)] [SerializeField] private float fixedTailZone = 0.10f;
         [SerializeField] private float surfaceClearance = 0.012f;
-        [Range(0f, 0.04f)] [SerializeField] private float shellInflationByRadius = 0.012f;
+        [Range(0f, 0.04f)] [SerializeField] private float shellInflationByRadius = 0.0005f;
 
         private Mesh coreMesh;
         private Mesh shellMesh;
         private Vector3[] sourceVertices;
         private Vector3[] sourceNormals;
         private Vector4[] sourceTangents;
+        private Vector2[] sourceOpticalUv;
         private float[] sourceHeadU;
         private Vector3[] coreVertices;
         private Vector3[] coreNormals;
         private Vector4[] coreTangents;
+        private Vector2[] coreOpticalUv;
         private Vector3[] shellVertices;
         private Vector3[] shellNormals;
         private Vector4[] shellTangents;
@@ -57,6 +60,9 @@ namespace SoftBodySnake.Gameplay
         private bool sourceDirectionFallback;
         private bool sourceDirectionValidated;
         private bool initialised;
+#if DEVELOPMENT_BUILD || UNITY_EDITOR
+        private bool opticalUvRangeLogged;
+#endif
         private int lastSkinRevision = int.MinValue;
 
         public Mesh RuntimeCoreMesh => coreMesh;
@@ -93,7 +99,18 @@ namespace SoftBodySnake.Gameplay
             MeshFilter approvedShell,
             Transform[] faceParts)
         {
+            Configure(owner, approvedBody, approvedShell, faceParts, null);
+        }
+
+        public void Configure(
+            FemSnakeController owner,
+            MeshFilter approvedBody,
+            MeshFilter approvedShell,
+            Transform[] faceParts,
+            Camera gameplayCamera)
+        {
             controller = owner;
+            shadingCamera = gameplayCamera;
             coreFilter = approvedBody;
             shellFilter = approvedShell;
             sourceMesh = approvedBody != null ? approvedBody.sharedMesh : null;
@@ -175,17 +192,23 @@ namespace SoftBodySnake.Gameplay
                 sourceHeadU[i] = SourceXToHeadU(sourceVertices[i].x);
 
             coreMesh = Instantiate(sourceMesh);
-            coreMesh.name = "Snake_Runtime_Approved_Art_Core";
+            coreMesh.name = "Snake_Runtime_Approved_Art_GelCore";
             coreMesh.MarkDynamic();
             shellMesh = Instantiate(sourceMesh);
             shellMesh.name = "Snake_Runtime_Approved_Art_Shell";
             shellMesh.MarkDynamic();
 
-            Vector2[] opticalUv = sourceMesh.uv2;
-            if (opticalUv != null && opticalUv.Length == sourceVertices.Length)
+            sourceOpticalUv = sourceMesh.uv2;
+            if (sourceOpticalUv == null || sourceOpticalUv.Length != sourceVertices.Length)
+                sourceOpticalUv = sourceMesh.uv;
+            if (sourceOpticalUv != null && sourceOpticalUv.Length == sourceVertices.Length)
             {
-                coreMesh.uv = opticalUv;
-                shellMesh.uv = opticalUv;
+                coreMesh.uv = sourceOpticalUv;
+                shellMesh.uv = sourceOpticalUv;
+            }
+            else
+            {
+                sourceOpticalUv = new Vector2[sourceVertices.Length];
             }
 
             coreVertices = new Vector3[sourceVertices.Length];
@@ -193,6 +216,7 @@ namespace SoftBodySnake.Gameplay
             shellVertices = new Vector3[sourceVertices.Length];
             shellNormals = new Vector3[sourceVertices.Length];
             coreTangents = new Vector4[sourceVertices.Length];
+            coreOpticalUv = new Vector2[sourceVertices.Length];
             shellTangents = new Vector4[sourceVertices.Length];
             coreFilter.sharedMesh = coreMesh;
             ConfigureRendererMotionVectors(coreFilter);
@@ -201,6 +225,25 @@ namespace SoftBodySnake.Gameplay
                 shellFilter.sharedMesh = shellMesh;
                 ConfigureRendererMotionVectors(shellFilter);
             }
+
+#if DEVELOPMENT_BUILD || UNITY_EDITOR
+            Renderer dxrRenderer = coreFilter.GetComponent<Renderer>();
+            Material dxrMaterial = dxrRenderer != null ? dxrRenderer.sharedMaterial : null;
+            Debug.Log(
+                "SNAKE_GEL_RUNTIME " +
+                "graphics=" + SystemInfo.graphicsDeviceType +
+                " supportsRayTracing=" + SystemInfo.supportsRayTracing +
+                " rendererMode=" + (dxrRenderer != null ? dxrRenderer.rayTracingMode.ToString() : "missing") +
+                " recursiveMaterialPass=" +
+                (dxrMaterial != null && dxrMaterial.HasProperty("_RayTracing")
+                    ? dxrMaterial.GetFloat("_RayTracing").ToString("F0")
+                    : "missing") +
+                " refractionModel=" +
+                (dxrMaterial != null && dxrMaterial.HasProperty("_RefractionModel")
+                    ? dxrMaterial.GetFloat("_RefractionModel").ToString("F0")
+                    : "missing"),
+                this);
+#endif
 
             initialised = true;
         }
@@ -366,16 +409,26 @@ namespace SoftBodySnake.Gameplay
 
         private void DeformBody()
         {
+            // UnityEngine.Object's overloaded null comparison touches native
+            // state and is illegal from Parallel.For worker threads. Snapshot
+            // the optional production shell state once on the main thread.
+            bool hasShell = shellFilter != null;
             Matrix4x4 coreWorldToLocal = coreFilter.transform.worldToLocalMatrix;
             Quaternion coreInverseRotation = Quaternion.Inverse(coreFilter.transform.rotation);
-            Matrix4x4 shellWorldToLocal = shellFilter != null
+            Matrix4x4 shellWorldToLocal = hasShell
                 ? shellFilter.transform.worldToLocalMatrix
                 : coreWorldToLocal;
-            Quaternion shellInverseRotation = shellFilter != null
+            Quaternion shellInverseRotation = hasShell
                 ? Quaternion.Inverse(shellFilter.transform.rotation)
                 : coreInverseRotation;
             bool hasNormals = sourceNormals != null && sourceNormals.Length == sourceVertices.Length;
             bool hasTangents = sourceTangents != null && sourceTangents.Length == sourceVertices.Length;
+            Camera camera = shadingCamera != null ? shadingCamera : Camera.main;
+            bool orthographicView = camera == null || camera.orthographic;
+            Vector3 cameraPosition = camera != null ? camera.transform.position : Vector3.up * 100f;
+            Vector3 orthographicViewDirection = camera != null
+                ? -camera.transform.forward.normalized
+                : Vector3.up;
 
             Parallel.For(0, sourceVertices.Length, i =>
             {
@@ -384,9 +437,11 @@ namespace SoftBodySnake.Gameplay
                 SampleArtFrame(u, out Vector3 point, out Vector3 tangent, out Vector3 side, out float radius);
                 GetSourceFrame(tangent, side, out Vector3 frameTangent, out Vector3 frameSide);
                 float scale = radius / templateRadius;
-                Vector3 world = point + Vector3.up * surfaceClearance +
-                                frameSide * (source.y * scale) +
-                                Vector3.up * ((source.z - templateMinUp) * scale);
+                Vector3 crossSectionCentre = point +
+                                             Vector3.up * (surfaceClearance + radius);
+                Vector3 radial = frameSide * (source.y * scale) +
+                                 Vector3.up * ((source.z - templateMinUp - templateRadius) * scale);
+                Vector3 world = crossSectionCentre + radial;
 
                 Vector3 sourceNormal = hasNormals
                     ? sourceNormals[i]
@@ -394,13 +449,18 @@ namespace SoftBodySnake.Gameplay
                 Vector3 worldNormal = TransformDirection(sourceNormal, frameTangent, frameSide).normalized;
                 coreVertices[i] = coreWorldToLocal.MultiplyPoint3x4(world);
                 coreNormals[i] = (coreInverseRotation * worldNormal).normalized;
+                Vector3 viewDirection = orthographicView
+                    ? orthographicViewDirection
+                    : (cameraPosition - world).normalized;
+                float ndotv = Mathf.Clamp01(Vector3.Dot(worldNormal, viewDirection));
+                coreOpticalUv[i] = new Vector2(sourceOpticalUv[i].x, ndotv);
 
                 float shellInflation = radius * shellInflationByRadius;
                 Vector3 shellWorld = world + worldNormal * shellInflation;
-                shellVertices[i] = shellFilter != null
+                shellVertices[i] = hasShell
                     ? shellWorldToLocal.MultiplyPoint3x4(shellWorld)
                     : coreVertices[i];
-                shellNormals[i] = shellFilter != null
+                shellNormals[i] = hasShell
                     ? (shellInverseRotation * worldNormal).normalized
                     : coreNormals[i];
 
@@ -417,7 +477,7 @@ namespace SoftBodySnake.Gameplay
                         localCoreTangent.y,
                         localCoreTangent.z,
                         sourceTangent.w);
-                    Vector3 localShellTangent = shellFilter != null
+                    Vector3 localShellTangent = hasShell
                         ? (shellInverseRotation * tangentDirection).normalized
                         : localCoreTangent;
                     shellTangents[i] = new Vector4(
@@ -432,7 +492,30 @@ namespace SoftBodySnake.Gameplay
             coreMesh.normals = coreNormals;
             if (hasTangents)
                 coreMesh.tangents = coreTangents;
+            coreMesh.uv4 = coreOpticalUv;
             coreMesh.RecalculateBounds();
+
+#if DEVELOPMENT_BUILD || UNITY_EDITOR
+            if (!opticalUvRangeLogged)
+            {
+                float minimum = 1f;
+                float maximum = 0f;
+                double total = 0.0;
+                for (int i = 0; i < coreOpticalUv.Length; i++)
+                {
+                    float value = coreOpticalUv[i].y;
+                    minimum = Mathf.Min(minimum, value);
+                    maximum = Mathf.Max(maximum, value);
+                    total += value;
+                }
+                float mean = coreOpticalUv.Length > 0
+                    ? (float)(total / coreOpticalUv.Length)
+                    : 0f;
+                Debug.Log($"SNAKE_GEL_OPTICAL_UV ndotv=[{minimum:F3},{maximum:F3}] mean={mean:F3} " +
+                          $"vertices={coreOpticalUv.Length}", this);
+                opticalUvRangeLogged = true;
+            }
+#endif
 
             if (shellFilter != null)
             {

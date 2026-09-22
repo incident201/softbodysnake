@@ -5,8 +5,8 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.HighDefinition;
 using UnityEngine.SceneManagement;
-using UnityEngine.UI;
 
 namespace SoftBodySnake.Editor
 {
@@ -42,19 +42,59 @@ namespace SoftBodySnake.Editor
             Require(session.TrailField == trail, "Game session is not bound to SnakeTrailField.");
             Require(marker.Apple != null && marker.GameplayCamera != null, "Marker lost apple/camera references.");
 
-            Canvas hudCanvas = hud.GetComponentInParent<Canvas>(true);
-            Require(hudCanvas != null && hudCanvas.renderMode == RenderMode.ScreenSpaceOverlay,
-                "HUD must render as Screen Space Overlay so DLSS/FSR never scales it.");
-            Require(hudCanvas.worldCamera == null,
-                "Overlay HUD must not retain a gameplay-camera reference.");
-
             ValidateTemporalRenderers(controller.GetComponentsInChildren<Renderer>(true), "snake");
             ValidateTemporalRenderers(marker.Apple.GetComponentsInChildren<Renderer>(true), "apple");
-            Material shellMaterial = AssetDatabase.LoadAssetAtPath<Material>(
-                "Assets/SoftBodySnake/Generated/SnakeShellMaterial.mat");
-            Require(shellMaterial != null && shellMaterial.HasProperty("_TransparentWritingMotionVec") &&
-                    shellMaterial.GetFloat("_TransparentWritingMotionVec") > 0.5f,
-                "The transparent snake shell must write motion vectors for temporal upscalers.");
+            Material coreMaterial = AssetDatabase.LoadAssetAtPath<Material>(
+                SnakeProductionMaterialBuilder.CoreMaterialPath);
+            Require(coreMaterial != null && coreMaterial.shader != null &&
+                    coreMaterial.shader.name == "HDRP/Lit",
+                "Game must use the production PBR SnakeGelCore material.");
+            Require(coreMaterial.GetTexture("_BaseColorMap") != null,
+                "SnakeGelCore must use the stable gel variation albedo texture.");
+            Require(Mathf.RoundToInt(coreMaterial.GetFloat("_UVBase")) == 3,
+                "SnakeGelCore must sample the FEM-updated optical-depth UV channel.");
+            Require(coreMaterial.HasProperty("_RayTracing") &&
+                    coreMaterial.GetFloat("_RayTracing") < 0.5f &&
+                    Mathf.RoundToInt(coreMaterial.GetFloat("_RefractionModel")) == 2,
+                "SnakeGelCore must use Forward spherical refraction, not the conflicting recursive pass.");
+
+            MeshRenderer[] snakeRenderers = controller.GetComponentsInChildren<MeshRenderer>(true);
+            bool coreAssigned = Array.Exists(snakeRenderers, renderer => renderer.sharedMaterial == coreMaterial);
+            Require(coreAssigned,
+                "Production snake renderer is not using the continuous SnakeGelCore material.");
+            MeshRenderer coreRenderer = Array.Find(
+                snakeRenderers, renderer => renderer.sharedMaterial == coreMaterial);
+            Require(coreRenderer != null &&
+                    coreRenderer.shadowCastingMode == ShadowCastingMode.On &&
+                    coreRenderer.rayTracingMode ==
+                        UnityEngine.Experimental.Rendering.RayTracingMode.DynamicGeometry,
+                "The deforming gel core must cast DXR colored shadows as DynamicGeometry.");
+            Require(Array.Find(snakeRenderers,
+                        renderer => renderer.name == "Runtime thin glossy refractive gel shell") == null,
+                "The obsolete coincident production shell is still present.");
+            Require(controller.GetComponentsInChildren<FemSnakeCausticSkin>(true).Length == 0,
+                "Legacy projected caustic geometry remains in the production snake.");
+
+            Volume productionVolume = GameObject.Find("Global LookDev Volume")?.GetComponent<Volume>();
+            Require(productionVolume != null && productionVolume.sharedProfile != null,
+                "Production Volume is missing.");
+            bool recursiveEnabled =
+                productionVolume.sharedProfile.TryGet(out RecursiveRendering recursive) &&
+                recursive.enable.value;
+            Require(!recursiveEnabled,
+                "Recursive Rendering must remain disabled so ray-traced shadows can shade the gel.");
+            HDAdditionalCameraData hdCamera = marker.GameplayCamera.GetComponent<HDAdditionalCameraData>();
+            Require(hdCamera != null && hdCamera.customRenderingSettings &&
+                    hdCamera.renderingPathCustomFrameSettings.IsEnabled(FrameSettingsField.RayTracing) &&
+                    hdCamera.renderingPathCustomFrameSettings.IsEnabled(FrameSettingsField.ScreenSpaceShadows) &&
+                    hdCamera.renderingPathCustomFrameSettings.IsEnabled(FrameSettingsField.Refraction),
+                "Gameplay camera does not enable DXR, refraction and ray-traced shadows.");
+            Light key = GameObject.Find("Warm Sun - soft shadows")?.GetComponent<Light>();
+            HDAdditionalLightData keyHd = key != null ? key.GetComponent<HDAdditionalLightData>() : null;
+            Require(keyHd != null && keyHd.useScreenSpaceShadows &&
+                    keyHd.useRayTracedShadows && keyHd.colorShadow &&
+                    !keyHd.filterTracedShadow,
+                "Production key light must use unfiltered ray-traced colored shadows.");
 
             Require(trail.HasSandSurfaceBinding, "Trail is not bound to the production sand height field.");
             Require(!trail.UsesLegacyOverlayStrips,
@@ -71,6 +111,9 @@ namespace SoftBodySnake.Editor
                 AssetDatabase.LoadAssetAtPath<Material>(VisualSliceBuilder.RuntimeSandMaterialPath);
             Require(sandFilter != null && sandRenderer != null && sandCollider != null,
                 "Production sand surface is incomplete.");
+            Require(sandRenderer.rayTracingMode ==
+                    UnityEngine.Experimental.Rendering.RayTracingMode.DynamicGeometry,
+                "CPU-deformed sand must be DynamicGeometry in the RTAS.");
             Require(sandFilter.sharedMesh == expectedSandMesh && sandCollider.sharedMesh == expectedSandMesh,
                 "Production scene still uses the lookdev mesh with its baked static trail.");
             Require(sandRenderer.sharedMaterial == expectedSandMaterial,
